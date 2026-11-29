@@ -1,0 +1,3 @@
+[submodule "vendor/fm1-emu"]
+	path = vendor/fm1-emu
+	url = https://github.com/youchan/fm1-emu

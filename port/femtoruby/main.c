@@ -368,7 +368,14 @@ void picorb_hal_abort(const char *s)
 }
 
 /* -------------------------------------------------------------------------------------- boot --- */
-static void fm1_timer5_irq(void)         /* 10 kHz: ms tick (-> picorb_tick), USB pump, stdin drain */
+extern void isr_timer5(void);            /* chip/fm1_isr.S's FM1_ISR wrapper: saves {psr,rets,reti,r3-r0},
+                                          * calls fm1_timer5_irq, restores, csync, rti. A plain C function
+                                          * must never be the vector target directly -- its "rts" doesn't
+                                          * restore what a real interrupt entry changed (sp swapped to ssp,
+                                          * the irq_levels/mode stack), so execution "returns" to garbage
+                                          * and keeps running on the 8 KB ssp region forever after. Found by
+                                          * tracing a crash whose entry point matched fm1_timer5_irq exactly. */
+void fm1_timer5_irq(void)                /* not static: chip/fm1_isr.S's isr_timer5 calls it by name */
 {
     static uint32_t sub, last, acc;
     uint32_t t = fm1_ticks();
@@ -405,7 +412,7 @@ static uint8_t heap_pool[HEAP_SIZE] __attribute__((aligned(8)));
 static void app_main(void)
 {
     usb_start();
-    fm1_timer5_start(fm1_timer5_irq, 4);
+    fm1_timer5_start(isr_timer5, 4);
     fm1_guard_lock_top();
     fm1_irq_enable_all();
 
