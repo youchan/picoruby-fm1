@@ -292,7 +292,13 @@ int picorb_hal_cdc_write(uint8_t itf, const void *buf, int nbytes, uint32_t time
     const uint8_t *p = (const uint8_t *)buf;
     int written = 0;
     while (written < nbytes) {
-        if (!cdc.dtr || co_w - co_r >= CO_N)   /* no terminal open, or the ring is full: drop the rest */
+        /* Not gated on cdc.dtr: SET_CONTROL_LINE_STATE is a few USB frames behind the VM booting
+         * and printing its first lines, so dropping until DTR loses exactly that -- the one
+         * thing worth seeing. ep3_tx() (this file's chip/usb.c) sends from this ring whenever
+         * there's something in it, DTR or not; a connected terminal was never required for the
+         * bytes to actually leave over USB, only for us to decide whether to keep them. Ring
+         * overflow (no terminal ever connects) still drops the rest, bounded at CO_N (2048 B). */
+        if (co_w - co_r >= CO_N)
             break;
         cdc_out[co_w % CO_N] = p[written++];
         co_w++;
