@@ -83,6 +83,28 @@ vendor/fm1-emu/target/release/fm1-emu --fwsc apps/keybeep/build/keybeep.fwsc \
 -- --fwsc FILE.fwsc`) か、ブラウザ版 ([joakimeriksson.github.io/fm1-emu](https://joakimeriksson.github.io/fm1-emu/))
 でローカルの `.fwsc` ファイルを開く方法がある (後者はビルド不要)。
 
+### USB CDC コンソール (シリアル端末で `puts` を見る)
+
+`fm1-emu` の `youchan/fm1-emu` フォーク (`usb-cdc` ブランチ、`vendor/fm1-emu` が submodule で
+指しているコミット) は USB CDC-ACM (仮想シリアル) をホスト側に PTY として出す。`fm1-live --usb`
+起動時に標準エラーに出るパスを `screen`/`minicom` で開けばよい:
+
+```bash
+cd vendor/fm1-emu
+cargo +nightly run --release -p fm1-live -- --usb --fwsc \
+    ../../port/femtoruby/build/r2p2-femtoruby-fm1.fwsc
+# => USB: CDC console on /dev/pts/N (connect with: screen /dev/pts/N, or minicom -D /dev/pts/N)
+screen /dev/pts/N
+```
+
+**先に `fm1-live` を起動してから `screen` で繋ぐと起動バナーを見逃す** (バナーは接続前にもう
+送信済みで、`screen` が繋いだ時点のカーネル側 PTY バッファの中身次第になる — `screen` 自身が
+attach 時に pending input を flush する実装だとまず見えない)。この対策として `fm1-live` に
+**F5 でチップリセット**を割り当てている: `screen` で PTY に繋いだ**あとに** F5 を押すと、ファーム
+ウェアが boot から再実行されてバナーがもう一度流れる。USB CDC の PTY 自体はリセットをまたいで
+同じものが保たれる (`CdcPort` は実際のケーブル切断でしか PTY を作り直さない。チップリセット直後の
+再エニュメレーション中は単に `cdc_connected()` が一瞬 false になるだけ) ので、繋ぎ直しは不要。
+
 ## 次のステップ
 
 - `vendor/picoruby` の mrbc (バイトコードコンパイラ) をホストの CRuby でビルド
