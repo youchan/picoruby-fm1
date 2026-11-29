@@ -1,0 +1,52 @@
+MRuby::CrossBuild.new("fm1-femtoruby") do |conf|
+  # FemtoRuby (mruby/c VM) for the M-VAVE FM-1, on felucca-bsp directly (no fm1-base: no screen/BLE/audio-engine
+  # assumptions, just the chip's boot/clock/USB/timer). felucca-bsp's own hwtest example is ~19 KB built the same
+  # way, so there's room here for the full VM including its on-board compiler (Prism) -- no need to strip the
+  # REPL/parser to fit, unlike when this sat on top of fm1-base.
+  #   JIELI_TOOLCHAIN=.../pi32v2/toolchain MRUBY_CONFIG=build_config/fm1-femtoruby.rb rake   (run from vendor/picoruby)
+  jieli = ENV['JIELI_TOOLCHAIN'] or raise "set JIELI_TOOLCHAIN (vendor/fm1-base/.toolchain/jieli/toolchain)"
+
+  conf.toolchain :clang
+  conf.cc.command = "#{jieli}/pi32v2/bin/clang"
+  conf.linker.command = "#{jieli}/pi32v2/bin/clang"
+  conf.archiver.command = "#{jieli}/pi32v2/bin/ar"
+  conf.cc.host_command = "gcc"
+
+  conf.cc.flags.flatten!
+  conf.cc.flags << "-target" << "pi32v2"
+  conf.cc.flags << "-mcpu=r3"            # fm1-base's CPU codename for the FM-1's core (tools/build.py)
+  conf.cc.flags << "-mfprev1"
+  conf.cc.flags << "-ffp-contract=off"
+  conf.cc.flags << "-Os"
+  conf.cc.flags << "-ffunction-sections"
+  conf.cc.flags << "-fno-builtin"
+  conf.cc.flags << "-Wall"
+  conf.cc.flags << "-Wno-unused-function"
+  conf.cc.include_paths << "#{jieli}/pi32v2/include"   # the toolchain's own newlib headers; clang doesn't find
+                                                        # them on its own even through pi32v2/bin/cc
+
+  conf.cc.defines << "PICORB_PLATFORM_FM1"
+  conf.cc.defines << "MRBC_REQUIRE_32BIT_ALIGNMENT=1"
+  conf.cc.defines << "MRBC_CONVERT_CRLF=1"
+  conf.cc.defines << "MRBC_USE_MATH=1"
+  conf.cc.defines << "MRBC_TICK_UNIT=1"
+  conf.cc.defines << "MRBC_TASK_SCHEDULER_HOOK"
+  conf.cc.defines << "MRBC_TIMESLICE_TICK_COUNT=10"
+  conf.cc.defines << "NO_CLOCK_GETTIME=1"
+  conf.cc.defines << "MAX_SYMBOLS_COUNT=2000"
+  conf.cc.defines << "MRBC_USE_STRING_UTF8"
+  conf.cc.defines << "PM_ARENA_INITIAL_SIZE=2048"
+  conf.cc.defines << "PM_CONSTANT_POOL_MIN_CAPACITY=128"
+  conf.cc.defines << "REGEX_BT_MAX_STACK=4096"
+  conf.cc.defines << "REGEX_BT_MAX_STEPS=1000000"
+
+  conf.femtoruby
+
+  conf.gembox "minimum"   # includes the on-board compiler (Prism): R2P2's shell can eval typed-in Ruby
+  conf.gembox "core"
+  conf.gembox "stdlib"
+  conf.gembox "shell"     # picoruby-shell + picoline: the R2P2 REPL itself, over whatever console HAL provides
+  # Not yet: "peripherals" / "peripheral_utils" (GPIO/UART/I2C/... Ruby wrappers) need their own ports/fm1 C
+  # files, which don't exist yet; picoruby-shinonome (fonts) and picoruby-keyboard need a display/USB keyboard
+  # we haven't wired up. Console-only R2P2 first.
+end

@@ -1,0 +1,79 @@
+#!/bin/sh
+# Build R2P2/FemtoRuby for the bare M-VAVE FM-1 (felucca-bsp, no fm1-base).
+#   JIELI_TOOLCHAIN=.../pi32v2/toolchain ./port/femtoruby/build.sh
+# Needs: vendor/picoruby built already for fm1-femtoruby (build_config/fm1-femtoruby.rb), which
+# also leaves a host mrbc at vendor/picoruby/build/fm1-femtoruby/bin/mrbc (r2p2.rake's symlink
+# trick, done automatically for every cross build).
+set -e
+TC="${JIELI_TOOLCHAIN:?JIELI_TOOLCHAIN must point at the JieLi Linux toolchain}"
+HERE="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(cd "$HERE/../.." && pwd)"
+BSP="$ROOT/vendor/felucca-bsp"
+PICORUBY="$ROOT/vendor/picoruby"
+PRB_BUILD="$PICORUBY/build/fm1-femtoruby-smoketest"
+MRBC="$PRB_BUILD/bin/mrbc"
+OUT="$HERE/build"
+rm -rf "$OUT"; mkdir -p "$OUT"
+
+[ -x "$MRBC" ] || { echo "no $MRBC: build vendor/picoruby for fm1-femtoruby-smoketest first (see build_config/fm1-femtoruby-smoketest.rb)"; exit 1; }
+
+CC="$TC/pi32v2/bin/clang -target pi32v2"
+CFLAGS="-mcpu=r3 -mfprev1 -ffp-contract=off -Os -ffunction-sections -fno-builtin -Wall -Wno-unused-function"
+DEFINES="-DPICORB_PLATFORM_FM1 -DMRBC_REQUIRE_32BIT_ALIGNMENT=1 -DMRBC_CONVERT_CRLF=1 -DMRBC_USE_MATH=1 \
+  -DMRBC_TICK_UNIT=1 -DMRBC_TASK_SCHEDULER_HOOK -DMRBC_TIMESLICE_TICK_COUNT=10 -DNO_CLOCK_GETTIME=1 \
+  -DMAX_SYMBOLS_COUNT=2000 -DMRBC_USE_STRING_UTF8 -DPM_ARENA_INITIAL_SIZE=2048 -DPM_CONSTANT_POOL_MIN_CAPACITY=128 \
+  -DREGEX_BT_MAX_STACK=4096 -DREGEX_BT_MAX_STEPS=1000000 -DPICORB_ALLOC_ESTALLOC -DPICORB_ALLOC_ALIGN=8 \
+  -DPICORB_VM_MRUBYC -DMRBC_SCHEDULER_EXIT=1 -DMRBC_NO_STDIO -DMRBC_ALLOC_LIBC -DDISABLE_MRUBY \
+  -DMAX_VM_COUNT=255 -DMAX_REGS_SIZE=255"
+# Must match build_config/fm1-femtoruby.rb's conf.cc.defines exactly: this compiles against the same
+# libmruby.a, and a mismatch here is an ABI mismatch (struct layouts, MRBC_* behaviour), not a warning.
+INCLUDES="-I$TC/pi32v2/include -I$BSP/chip \
+  -I$PICORUBY/mrbgems/picoruby-machine/include -I$PICORUBY/mrbgems/picoruby-mrubyc/include \
+  -I$PICORUBY/mrbgems/picoruby-mrubyc/lib/mrubyc/src -I$PICORUBY/mrbgems/picoruby-io-console/include \
+  -I$PICORUBY/mrbgems/mruby-compiler/include -I$PICORUBY/mrbgems/mruby-compiler/lib/prism/include \
+  -I$PICORUBY/build/prism/include -I$PICORUBY/include -I$PRB_BUILD/include \
+  -I$PICORUBY/mrbgems/picoruby-littlefs/lib/littlefs"
+
+echo "-- compiling boot.rb -> main_task.c"
+"$MRBC" -Bmain_task -o "$OUT/main_task.c" "$HERE/boot.rb"
+cp "$OUT/main_task.c" "$HERE/main_task.c"   # main.c expects it alongside (#include "main_task.c")
+
+echo "-- assembling crt0/vec/isr"
+$CC $CFLAGS -c "$BSP/chip/crt0.S" -o "$OUT/crt0.o"
+$CC $CFLAGS -c "$BSP/chip/fm1_vec.S" -o "$OUT/vec.o"
+$CC $CFLAGS -c "$BSP/chip/fm1_isr.S" -o "$OUT/isr.o"
+
+echo "-- compiling main.c"
+$CC $CFLAGS $DEFINES $INCLUDES -c "$HERE/main.c" -o "$OUT/main.o"
+
+echo "-- linking"
+"$TC/pi32v2/bin/ld" --gc-sections -T "$HERE/app.ld" \
+  "$OUT/crt0.o" "$OUT/vec.o" "$OUT/isr.o" "$OUT/main.o" \
+  "$PRB_BUILD/lib/libmruby.a" \
+  -L"$TC/pi32v2/lib/r3" -L"$TC/pi32v2/lib" -lg -lc -lm -lcompiler_rt \
+  -o "$OUT/r2p2-femtoruby-fm1.elf"
+
+echo "-- extracting the flash image"
+"$TC/common/bin/objcopy" -O binary -j .text "$OUT/r2p2-femtoruby-fm1.elf" "$OUT/text.bin"
+"$TC/common/bin/objcopy" -O binary -j .data "$OUT/r2p2-femtoruby-fm1.elf" "$OUT/data.bin"
+"$TC/common/bin/objcopy" -O binary -j .ram_text "$OUT/r2p2-femtoruby-fm1.elf" "$OUT/rt.bin"
+python3 - "$TC" "$OUT" <<'PY'
+import re, subprocess, sys
+tc, out = sys.argv[1:]
+syms = subprocess.run([f"{tc}/common/bin/objdump", "-t", f"{out}/r2p2-femtoruby-fm1.elf"],
+                      capture_output=True, text=True, check=True).stdout
+load = int(re.search(r"^([0-9a-f]+) .*\s_data_load$", syms, re.M).group(1), 16)
+rt_load = int(re.search(r"^([0-9a-f]+) .*\s_rt_load$", syms, re.M).group(1), 16)
+start = int(re.search(r"^([0-9a-f]+) .*\s_start$", syms, re.M).group(1), 16)
+assert start == 0x02000120, hex(start)
+img = bytearray(open(f"{out}/text.bin", "rb").read())
+data = open(f"{out}/data.bin", "rb").read()
+rt = open(f"{out}/rt.bin", "rb").read()
+for at, part in sorted([(rt_load, rt), (load, data)]):
+    if part:
+        assert at - 0x02000120 >= len(img), "sections overlap"
+        img += b"\xff" * (at - 0x02000120 - len(img)) + part
+img += b"\xff" * (-len(img) % 4)
+open(f"{out}/r2p2-femtoruby-fm1.bin", "wb").write(img)
+print(f"r2p2-femtoruby-fm1.bin: {len(img)} bytes")
+PY

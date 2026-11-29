@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: MPL-2.0
+# KEYBEEP's words for a screen reader (fm1-reader): the text on the screen <TAB> what to say.
+# url: https://github.com/youchan01/picoruby-fm1/words/
+KEYBEEP	keybeep
+PLAYING	playing

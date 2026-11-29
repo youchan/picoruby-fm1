@@ -1,0 +1,6 @@
+# KEYBEEP: fm1-base's smallest possible firmware, a hardware smoke test before porting PicoRuby.
+# Press a key, hear a sine tone; release, it fades. No MIDI, no Bluetooth, no touch, no settings.
+name = "KEYBEEP"
+id_prefix = "FM-1_90"          # package identity: dev FM-1_9000 (not used by any other fm1-base firmware so far)
+usb_manufacturer = "picoruby-fm1"
+usb_product = "KEYBEEP FM-1"
