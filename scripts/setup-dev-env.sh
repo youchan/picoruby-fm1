@@ -1,10 +1,18 @@
 #!/bin/sh
 # Bootstrap the PicoRuby-on-M-VAVE-FM1 dev environment.
-#   - vendor/fm1-base : felucca-bsp based firmware base (BSP + build tooling for the FM-1)
-#   - vendor/picoruby  : PicoRuby core, to be ported on top of fm1-base's platform layer
+#   - vendor/fm1-base   : felucca-bsp based firmware base (BSP + build tooling for the FM-1); kept
+#                         around for its toolchain setup script and a built loader/ota.bin, even
+#                         though port/ itself targets felucca-bsp directly, not fm1-base's app model
+#   - vendor/felucca-bsp: the chip/board support fm1-base sits on; port/ builds straight on this,
+#                         skipping fm1-base's screen/BLE/audio-engine app model entirely
+#   - vendor/picoruby   : PicoRuby/FemtoRuby core, cross-compiled for pi32v2 (build_config/fm1-*.rb)
 #   - vendor/fm1-base/.toolchain : JieLi's pi32v2 clang 4.0.1 toolchain + the 3 AC79 SDK files, fetched
 #     by fm1-base's own setup_toolchain.sh (hash-checked, self-contained, no $HOME writes)
-#   - vendor/fm1-emu  : a cycle-level FM-1 (pi32v2) emulator, to run a built .fwsc without real hardware
+#   - vendor/fm1-emu    : a cycle-level FM-1 (pi32v2) emulator, to run a built .fwsc without real
+#                         hardware. A git submodule (not a plain clone like the others): we're adding
+#                         USB CDC support here to upstream, so unlike the rest of vendor/ it carries
+#                         local commits and needs its exact commit pinned. Tracked against our own
+#                         fork (origin); joakimeriksson/fm1-emu is set up as the "upstream" remote.
 set -e
 cd "$(dirname "$0")/.."
 
@@ -14,12 +22,17 @@ if [ ! -d vendor/fm1-base ]; then
     git clone --recursive https://github.com/charlesvestal/fm1-base vendor/fm1-base
 fi
 
+if [ ! -d vendor/felucca-bsp ]; then
+    git clone https://github.com/hugelton/felucca-bsp vendor/felucca-bsp
+fi
+
 if [ ! -d vendor/picoruby ]; then
     git clone https://github.com/picoruby/picoruby vendor/picoruby
 fi
 
-if [ ! -d vendor/fm1-emu ]; then
-    git clone https://github.com/joakimeriksson/fm1-emu vendor/fm1-emu
+git submodule update --init vendor/fm1-emu
+if ! git -C vendor/fm1-emu remote | grep -q '^upstream$'; then
+    git -C vendor/fm1-emu remote add upstream https://github.com/joakimeriksson/fm1-emu
 fi
 
 (cd vendor/fm1-base && ./tools/setup_toolchain.sh --only jieli,ac79-sdk)
