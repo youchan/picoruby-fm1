@@ -1,4 +1,7 @@
-/vendor/
+/vendor/*
+# fm1-emu is the one vendor dependency we actually modify (adding USB CDC support, to upstream
+# as a PR): tracked as a submodule against our fork, so the exact commit is reproducible.
+!/vendor/fm1-emu
 *.o
 *.bin
 *.fwsc
