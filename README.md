@@ -83,11 +83,12 @@ vendor/fm1-emu/target/release/fm1-emu --fwsc apps/keybeep/build/keybeep.fwsc \
 -- --fwsc FILE.fwsc`) か、ブラウザ版 ([joakimeriksson.github.io/fm1-emu](https://joakimeriksson.github.io/fm1-emu/))
 でローカルの `.fwsc` ファイルを開く方法がある (後者はビルド不要)。
 
-### USB CDC コンソール (シリアル端末で `puts` を見る)
+### USB CDC コンソール (シリアル端末で `puts` を見る/打った文字を送る)
 
 `fm1-emu` の `youchan/fm1-emu` フォーク (`usb-cdc` ブランチ、`vendor/fm1-emu` が submodule で
-指しているコミット) は USB CDC-ACM (仮想シリアル) をホスト側に PTY として出す。`fm1-live --usb`
-起動時に標準エラーに出るパスを `screen`/`minicom` で開けばよい:
+指しているコミット) は USB CDC-ACM (仮想シリアル) をホスト側に PTY として出す。双方向 (`puts`
+の出力も、端末で打った文字の STDIN への入力も) 動く。`fm1-live --usb` 起動時に標準エラーに出る
+パスを `screen`/`minicom` で開けばよい:
 
 ```bash
 cd vendor/fm1-emu
