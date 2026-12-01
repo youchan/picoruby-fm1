@@ -1,0 +1,71 @@
+diff --git a/chip/usb.c b/chip/usb.c
+index c4f0bf4..328fcc9 100644
+--- a/chip/usb.c
++++ b/chip/usb.c
+@@ -271,6 +271,11 @@ static struct {
+     uint8_t rx_pend;             /* EP3 OUT packet seen, not yet taken (the ring was full) */
+     uint32_t rx_pkts, tx_pkts;
+ } cdc = {{0x00, 0xC2, 0x01, 0x00, 0, 0, 8}};   /* 115200 8N1 */
++/* Temporary diagnostic: port/femtoruby/main.c reads these back out through Machine.stack_usage. */
++uint32_t debug_usb_config, debug_usb_cdc_on, debug_ir, debug_rx_pend, debug_ep3_rx_calls;
++uint32_t debug_ep3_rx_csr, debug_ep3_rx_n, debug_ep3_rx_room_blocked;
++uint32_t debug_ir_nonzero_polls, debug_ir_bit3_polls, debug_usb_poll_calls;
++uint32_t debug_iu, debug_bus_reset_polls;
+ #endif
+ #if FELUCCA_NCM
+ /* the network adapter (FELUCCA_NCM): one block in from the computer at a time (the poll fills ncm_rx packet by packet,
+@@ -2525,6 +2530,7 @@ static void ep3_rx(void)                                /* leaves the packet (NA
+     uint32_t csr, n, i;
+     sie_wr(S_INDEX, 3);
+     csr = sie_rd(S_RXCSR1) | (sie_rd(S_RXCSR2) << 8);
++    debug_ep3_rx_csr = csr;
+     if (!(csr & 1u)) {
+         cdc.rx_pend = 0;
+         return;
+@@ -2532,8 +2538,11 @@ static void ep3_rx(void)                                /* leaves the packet (NA
+     n = sie_rd(S_RXCOUNT1) | (sie_rd(S_RXCOUNT2) << 8);
+     if (n > 64u)
+         n = 64u;
+-    if (CI_N - (ci_w - ci_r) < n)
++    debug_ep3_rx_n = n;
++    if (CI_N - (ci_w - ci_r) < n) {
++        debug_ep3_rx_room_blocked++;
+         return;                                         /* rx_pend stays: retried next poll */
++    }
+     cdc.rx_pend = 0;
+     fm1_usb_rx_sync();
+     for (i = 0; i < n; i++)
+@@ -4010,6 +4019,7 @@ static void usb_poll(void)                              /* TIMER5 ISR, 2 kHz */
+         return;
+     }
+ #endif
++    debug_usb_poll_calls++;
+     if (!usb.up)
+         return;
+     if (fm1_usb_sof_take()) {                           /* SOF pending: NOT a reliable "host is there" */
+@@ -4129,11 +4139,24 @@ static void usb_poll(void)                              /* TIMER5 ISR, 2 kHz */
+         ep1_tx();
+ #endif
+ #if FELUCCA_CDC
++    debug_usb_config = usb.config;
++    debug_usb_cdc_on = usb_cdc_on;
++    debug_ir = ir;
++    debug_iu = iu;
++    if (iu & 0x04u)
++        debug_bus_reset_polls++;
++    if (ir != 0)
++        debug_ir_nonzero_polls++;
++    if (ir & 0x08u)
++        debug_ir_bit3_polls++;
+     if (usb.config && usb_cdc_on) {
+         if (ir & 0x08u)
+             cdc.rx_pend = 1;
+-        if (cdc.rx_pend)                                /* not every poll: 3 SIE round trips each */
++        debug_rx_pend = cdc.rx_pend;
++        if (cdc.rx_pend) {                               /* not every poll: 3 SIE round trips each */
++            debug_ep3_rx_calls++;
+             ep3_rx();
++        }
+         if (cdc.dtr)
+             ep3_tx();
+     }

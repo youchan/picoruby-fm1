@@ -1,0 +1,13 @@
+diff --git a/mrbgems/picoruby-machine/mrblib/machine.rb b/mrbgems/picoruby-machine/mrblib/machine.rb
+index 26c2bdc0..56a04b85 100644
+--- a/mrbgems/picoruby-machine/mrblib/machine.rb
++++ b/mrbgems/picoruby-machine/mrblib/machine.rb
+@@ -3,7 +3,7 @@ module Machine
+ 
+   def self.posix?
+     # Platform name is defined in picoruby-require
+-    !%w(RP2040 RP2350 ESP32).include?(RUBY_PLATFORM)
++    !%w(RP2040 RP2350 ESP32 fm1).include?(RUBY_PLATFORM)
+   end
+ 
+   def self.reboot(wait_ms = 0)

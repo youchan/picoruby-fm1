@@ -165,13 +165,28 @@ void Machine_busy_wait_us(uint32_t us)
 }
 bool Machine_get_unique_id(char *id_str) { (void)id_str; return false; }
 bool Machine_tud_mounted_q(void) { return usb.config != 0; }
-uint32_t Machine_stack_usage(void) { return 0; }
+uint32_t Machine_stack_usage(void)
+{
+    /* Temporary diagnostic, not real stack usage: cross-checks Machine.uptime_formatted's "z"
+     * (debug_ir_nonzero_polls) through a totally different Ruby-to-C path (plain integer return,
+     * no snprintf) in case that one is lying somehow. */
+    return debug_ir_nonzero_polls;
+}
 bool Machine_set_hwclock(const struct timespec *ts) { (void)ts; return false; }
 bool Machine_get_hwclock(struct timespec *ts) { (void)ts; return false; }
 void Machine_exit(int status) { (void)status; }
 void Machine_reboot(void) { fm1_reboot(); }
 uint64_t Machine_uptime_us(void) { return (uint64_t)ms * 1000u; }
-void Machine_uptime_formatted(char *buf, int maxlen) { snprintf(buf, (size_t)maxlen, "%lums", (unsigned long)ms); }
+void Machine_uptime_formatted(char *buf, int maxlen)
+{
+    /* Temporary diagnostic (not uptime): felucca-bsp's usb_poll() counters, chip/usb.c.
+     * g=usb.config (0/1 at last poll), o=usb_cdc_on, r=polls that saw a bus reset (iu&0x04),
+     * z=polls that saw any RX-pending bit (ir!=0), c=ep3_rx() calls. */
+    snprintf(buf, (size_t)maxlen, "g%u o%u r%u z%u c%u",
+             (unsigned)debug_usb_config, (unsigned)debug_usb_cdc_on,
+             (unsigned)debug_bus_reset_polls, (unsigned)debug_ir_nonzero_polls,
+             (unsigned)debug_ep3_rx_calls);
+}
 bool Machine_bootsel_pressed_q(void) { return false; }
 void Machine_tud_task(void) {}           /* usb_poll() already runs every timer5 tick */
 
@@ -315,7 +330,27 @@ bool picorb_hal_cdc_connected(uint8_t itf)
 int picorb_hal_write(int fd, const void *buf, int nbytes)
 {
     (void)fd;
-    return picorb_hal_cdc_write(0, buf, nbytes, 500);
+    /* screen/minicom open the PTY as a raw serial line (that's the point of pointing a terminal
+     * program at a device path instead of a pipe): nothing translates "\n" to "\r\n" the way a
+     * cooked tty's OPOST/ONLCR would, so a bare "\n" -- all Kernel#puts ever writes -- just drops
+     * the cursor a row without returning it to column 0, staircasing every line one column
+     * further right than the last. Canonical mode's own line-end echo (this file's
+     * canon_process_char) already sends a literal "\r\n", so track the previous byte within this
+     * call to avoid doubling it into "\r\r\n" when that 2-byte buffer comes through here too. */
+    const uint8_t *p = (const uint8_t *)buf;
+    int prev = -1;
+    int total = 0;                       /* counts only the caller's own bytes, not our "\r"s --
+                                           * a caller comparing this against nbytes to detect a
+                                           * short write must not see more than it asked for */
+    for (int i = 0; i < nbytes; i++) {
+        if (p[i] == '\n' && prev != '\r' && picorb_hal_cdc_write(0, "\r", 1, 500) != 1)
+            break;
+        if (picorb_hal_cdc_write(0, &p[i], 1, 500) != 1)
+            break;
+        total++;
+        prev = p[i];
+    }
+    return total;
 }
 
 int picorb_hal_flush(int fd)
