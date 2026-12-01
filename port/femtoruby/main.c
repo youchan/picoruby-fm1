@@ -24,6 +24,7 @@
 #include "fm1_irq.h"
 #include "fm1_guard.h"
 #include "fm1_timer.h"
+#include "fm1_gpio.h"
 /* textual include, as felucca-bsp's own examples do: our hal.c below reaches
  * cdc_in, cdc_out, ci_r, ci_w, co_r, co_w and cdc.dtr directly, which only works in the same
  * translation unit. */
@@ -36,6 +37,10 @@
 #include "machine.h"                     /* picoruby-machine: Machine_*, machine_sleep_result_t */
 #include "ringbuffer.h"                  /* picoruby-machine: RingBuffer_* (platform-independent) */
 #include "io-console.h"                  /* picoruby-io-console: io_raw_q(), io_echo_q() */
+#include "watchdog.h"                    /* picoruby-watchdog: Watchdog_* */
+#include "gpio.h"                        /* picoruby-gpio: GPIO_* */
+#include "irq.h"                         /* picoruby-irq: IRQ_*, IRQ_hal_atomic_* */
+#include "picorb_random.h"               /* picoruby-random: picorb_random_bytes */
 #include "picoruby.h"                    /* mrbc_init, mrbc_create_task, mrbc_run, picoruby_init_require */
 
 extern uint32_t _data_start[], _data_end[], _data_load[], _bss_start[], _bss_end[];
@@ -174,6 +179,141 @@ uint64_t Machine_uptime_us(void) { return (uint64_t)ms * 1000u; }
 void Machine_uptime_formatted(char *buf, int maxlen) { snprintf(buf, (size_t)maxlen, "%lums", (unsigned long)ms); }
 bool Machine_bootsel_pressed_q(void) { return false; }
 void Machine_tud_task(void) {}           /* usb_poll() already runs every timer5 tick */
+
+/* ------------------------------------------------------------------------------- Watchdog --- */
+/* picoruby-r2p2's main_task.rb calls Watchdog.disable unconditionally before anything else, so
+ * this has to link even though nothing (yet) re-enables it from Ruby. felucca-bsp's own
+ * reset-mode watchdog (fm1_sys.h) only takes an encoded timeout -- 0xA (1 s) .. 0xF (32 s),
+ * doubling each step, not a millisecond count -- so Watchdog.enable's delay_ms is rounded up to
+ * the smallest step that covers it, clamped to that range. fm1_cstart (below) already arms it
+ * with 0x0D (~8 s) before app_main runs, as felucca-bsp's own two-bad-boots guard; Ruby code
+ * calling Watchdog.enable/disable only takes over from there. */
+void Watchdog_enable(uint32_t delay_ms, bool pause_on_debug)
+{
+    (void)pause_on_debug;                /* no debug-halt-aware watchdog gating on this chip */
+    uint32_t span_ms = 1000u;
+    uint8_t t = 0x0A;
+    while (span_ms < delay_ms && t < 0x0F) {
+        span_ms <<= 1;
+        t++;
+    }
+    fm1_wdt_arm(t);
+}
+void Watchdog_disable(void) { fm1_wdt_stop(); }
+void Watchdog_reboot(uint32_t delay_ms) { Watchdog_enable(delay_ms, false); }  /* armed, never fed again */
+void Watchdog_start_tick(uint32_t cycles) { (void)cycles; }  /* fm1_wdt_arm starts its own tick source */
+void Watchdog_update(void) { fm1_wdt_feed(); }
+bool Watchdog_caused_reboot(void) { return (fm1_boot.p3_rst & 0x04u) != 0; }  /* bit2: WDT (fm1_sys.h) */
+bool Watchdog_enable_caused_reboot(void)
+{
+    /* This chip has no scratch-register tagging to tell "Watchdog.enable's own timeout" apart
+     * from any other watchdog reset path (e.g. Watchdog.reboot) the way RP2040's SDK does. */
+    return Watchdog_caused_reboot();
+}
+uint32_t Watchdog_get_count(void) { return 0; }  /* no readable countdown register on this chip */
+
+/* ----------------------------------------------------------------------------------- GPIO --- */
+/* picoruby-shell requires 'gpio' in the same begin/rescue block as 'littlefs'/'vfs' (shell.rb):
+ * if gpio fails to load, littlefs/vfs are silently skipped too, falling back to plain `Dir`
+ * instead of a flash-backed root volume -- so this has to link even before any script actually
+ * drives a pin. felucca-bsp's GPIO registers (fm1_gpio.h) are raw port/bit, with no pin-numbering
+ * scheme of its own (real callers go through higher-level drivers, e.g. fm1_input.h): pin here is
+ * port*32 + bit, ports PA=0, PB=1, PC=2, PH=7 (fm1_gpio.h's own FM1_PA/PB/PC/PH), matching the
+ * one 0x40-byte-stride register block per port fm1-emu's own GPIO model documents identically
+ * (fm1-soc/src/lib.rs's memory map comment). GPIO_set_function/open_drain have no corresponding
+ * register in fm1_gpio.h (HD0/HD's actual meaning isn't documented anywhere this port can see) --
+ * left as clean no-ops rather than guessed at, same as this file's other not-yet-supported Machine
+ * stubs. */
+static inline uint8_t fm1_gpio_port(uint8_t pin) { return pin >> 5; }
+static inline uint32_t fm1_gpio_bit(uint8_t pin) { return 1u << (pin & 0x1Fu); }
+
+int GPIO_pin_num_from_char(const uint8_t *str) { (void)str; return -1; }  /* no named-pin table yet */
+
+void GPIO_init(uint8_t pin)
+{
+    uint8_t p = fm1_gpio_port(pin);
+    uint32_t bit = fm1_gpio_bit(pin);
+    FM1_PR(p, FM1_DIR) &= ~bit;           /* default: input */
+    FM1_PR(p, FM1_DIE) |= bit;            /* enable the digital input buffer so it can be read */
+    FM1_PR(p, FM1_PU) &= ~bit;
+    FM1_PR(p, FM1_PD) &= ~bit;
+}
+
+void GPIO_set_dir(uint8_t pin, uint8_t dir)
+{
+    uint8_t p = fm1_gpio_port(pin);
+    uint32_t bit = fm1_gpio_bit(pin);
+    switch (dir) {
+        case IN: FM1_PR(p, FM1_DIR) &= ~bit; FM1_PR(p, FM1_DIE) |= bit; break;
+        case OUT: FM1_PR(p, FM1_DIR) |= bit; break;
+        case HIGH_Z: break;                /* not supported on this chip */
+    }
+}
+
+void GPIO_open_drain(uint8_t pin) { (void)pin; }        /* not supported: no register for it */
+void GPIO_pull_up(uint8_t pin)
+{
+    uint8_t p = fm1_gpio_port(pin);
+    uint32_t bit = fm1_gpio_bit(pin);
+    FM1_PR(p, FM1_PU) |= bit;
+    FM1_PR(p, FM1_PD) &= ~bit;
+}
+void GPIO_pull_down(uint8_t pin)
+{
+    uint8_t p = fm1_gpio_port(pin);
+    uint32_t bit = fm1_gpio_bit(pin);
+    FM1_PR(p, FM1_PD) |= bit;
+    FM1_PR(p, FM1_PU) &= ~bit;
+}
+int GPIO_read(uint8_t pin) { return (FM1_PR(fm1_gpio_port(pin), FM1_IN) & fm1_gpio_bit(pin)) != 0; }
+void GPIO_write(uint8_t pin, uint8_t val)
+{
+    uint8_t p = fm1_gpio_port(pin);
+    uint32_t bit = fm1_gpio_bit(pin);
+    if (val) FM1_PR(p, FM1_OUT) |= bit; else FM1_PR(p, FM1_OUT) &= ~bit;
+}
+void GPIO_set_function(uint8_t pin, uint8_t function) { (void)pin; (void)function; }  /* not supported */
+
+/* ------------------------------------------------------------------------------------ IRQ --- */
+/* The 4 atomic primitives are the only part of picoruby-irq's ISR-to-task event bridge every
+ * port must provide (irq.h); this chip's CPU1 is held (fm1_cpu1_stop, used elsewhere in this
+ * file) and nothing here runs SMP, so plain __atomic builtins are exactly as correct as on a
+ * real single-core target, same as picoruby-irq's own posix port. GPIO-triggered IRQs
+ * (IRQ_register_gpio and friends) aren't wired to real pin-change interrupts yet -- nothing in
+ * this port's boot path calls IRQ.bind -- so those four stay honest, explicit no-ops rather than
+ * guessed-at, same posix-port pattern. */
+uint32_t IRQ_hal_atomic_load_u32(const volatile uint32_t *p) { return __atomic_load_n(p, __ATOMIC_SEQ_CST); }
+uint32_t IRQ_hal_atomic_or_u32(volatile uint32_t *p, uint32_t bits) { return __atomic_fetch_or(p, bits, __ATOMIC_SEQ_CST); }
+uint32_t IRQ_hal_atomic_and_u32(volatile uint32_t *p, uint32_t mask) { return __atomic_fetch_and(p, mask, __ATOMIC_SEQ_CST); }
+uint32_t IRQ_hal_atomic_exchange_u32(volatile uint32_t *p, uint32_t v) { return __atomic_exchange_n(p, v, __ATOMIC_SEQ_CST); }
+int IRQ_register_gpio(int pin, int event_type, uint32_t debounce_ms) { (void)pin; (void)event_type; (void)debounce_ms; return -1; }
+bool IRQ_unregister_gpio(int irq_id) { (void)irq_id; return false; }
+bool IRQ_peek_event(int *irq_id, int *event_type) { (void)irq_id; (void)event_type; return false; }
+void IRQ_init(void) {}
+
+/* --------------------------------------------------------------------------------- Random --- */
+/* JL_RAND (HW register fact, independently confirmed by both felucca-bsp's fm1_ble.h -- "the
+ * random-number source", HW doc section 1 -- and fm1-emu's own emulation of it, fm1-soc/src/
+ * lib.rs: "a new number at every read"): two 32-bit halves of what reads as a fresh value on
+ * every access. Read directly rather than through fm1_ble.h, which pulls in the whole (and, by
+ * its own comment, never-run-on-real-hardware) BLE baseband bring-up for a single register pair
+ * that has nothing to do with BLE. */
+#define FM1_RNG_LO (*(volatile uint32_t *)0x13B00u)
+#define FM1_RNG_HI (*(volatile uint32_t *)0x13B04u)
+int picorb_random_bytes(void *buf, size_t len)
+{
+    uint8_t *p = (uint8_t *)buf;
+    size_t i = 0;
+    while (i < len) {
+        uint32_t lo = FM1_RNG_LO, hi = FM1_RNG_HI;
+        for (int b = 0; b < 4 && i < len; b++, i++)
+            p[i] = (uint8_t)(lo >> (8 * b));
+        if (i < len)
+            for (int b = 0; b < 4 && i < len; b++, i++)
+                p[i] = (uint8_t)(hi >> (8 * b));
+    }
+    return 0;
+}
 
 /* ---------------------------------------------------------------------------------------- ENV --- */
 /* picoruby-env's port contract (include/env.h): no persistent environment variables and no RTC
@@ -457,6 +597,7 @@ void fm1_cstart(void)
 {
     uint32_t *s, *d;
     fm1_time_init();
+    fm1_reset_reason();                  /* fm1_boot.p3_rst: Watchdog_caused_reboot() reads it */
     fm1_wdt_arm(0x0D);
     if (guard.magic != 0x48575431u || guard.pending > 1u || guard.failed > 1u) {
         guard.magic = 0x48575431u;

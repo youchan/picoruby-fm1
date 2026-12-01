@@ -10,12 +10,12 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 BSP="$ROOT/vendor/felucca-bsp"
 PICORUBY="$ROOT/vendor/picoruby"
-PRB_BUILD="$PICORUBY/build/fm1-femtoruby-smoketest"
+PRB_BUILD="$PICORUBY/build/fm1-femtoruby"
 MRBC="$PRB_BUILD/bin/mrbc"
 OUT="$HERE/build"
 rm -rf "$OUT"; mkdir -p "$OUT"
 
-[ -x "$MRBC" ] || { echo "no $MRBC: build vendor/picoruby for fm1-femtoruby-smoketest first (see build_config/fm1-femtoruby-smoketest.rb)"; exit 1; }
+[ -x "$MRBC" ] || { echo "no $MRBC: build vendor/picoruby for fm1-femtoruby first (see build_config/fm1-femtoruby.rb; copy it to vendor/picoruby/build_config/ and run MRUBY_CONFIG=build_config/fm1-femtoruby.rb rake from vendor/picoruby)"; exit 1; }
 
 CC="$TC/pi32v2/bin/clang -target pi32v2"
 CFLAGS="-mcpu=r3 -mfprev1 -ffp-contract=off -Os -ffunction-sections -fno-builtin -Wall -Wno-unused-function"
@@ -30,12 +30,20 @@ DEFINES="-DPICORB_PLATFORM_FM1 -DMRBC_REQUIRE_32BIT_ALIGNMENT=1 -DMRBC_CONVERT_C
 INCLUDES="-I$TC/pi32v2/include -I$BSP/chip \
   -I$PICORUBY/mrbgems/picoruby-machine/include -I$PICORUBY/mrbgems/picoruby-mrubyc/include \
   -I$PICORUBY/mrbgems/picoruby-mrubyc/lib/mrubyc/src -I$PICORUBY/mrbgems/picoruby-io-console/include \
+  -I$PICORUBY/mrbgems/picoruby-watchdog/include -I$PICORUBY/mrbgems/picoruby-gpio/include \
+  -I$PICORUBY/mrbgems/picoruby-irq/include -I$PICORUBY/mrbgems/picoruby-random/include \
   -I$PICORUBY/mrbgems/mruby-compiler/include -I$PICORUBY/mrbgems/mruby-compiler/lib/prism/include \
   -I$PICORUBY/build/prism/include -I$PICORUBY/include -I$PRB_BUILD/include \
   -I$PICORUBY/mrbgems/picoruby-littlefs/lib/littlefs"
 
-echo "-- compiling boot.rb -> main_task.c"
-"$MRBC" -Bmain_task -o "$OUT/main_task.c" "$HERE/boot.rb"
+# The real R2P2 shell (picoruby-r2p2's own main_task.rb), not port/femtoruby/boot.rb's smoke test:
+# now that Watchdog/GPIO/IRQ link (main.c, build_config/fm1-femtoruby.rb), this is the entry point
+# main_task.rb itself expects (Watchdog.disable, require "shell"/"irq", Shell.setup_root_volume).
+# boot.rb is kept for quick console-only smoke testing -- point MAIN_TASK_RB at it instead when
+# that's all that's needed (no shell/littlefs/gpio/irq required, build_config/fm1-femtoruby-smoketest.rb).
+MAIN_TASK_RB="${MAIN_TASK_RB:-$PICORUBY/mrbgems/picoruby-r2p2/mrblib/main_task.rb}"
+echo "-- compiling $(basename "$MAIN_TASK_RB") -> main_task.c"
+"$MRBC" -Bmain_task -o "$OUT/main_task.c" "$MAIN_TASK_RB"
 cp "$OUT/main_task.c" "$HERE/main_task.c"   # main.c expects it alongside (#include "main_task.c")
 
 echo "-- assembling crt0/vec/isr"

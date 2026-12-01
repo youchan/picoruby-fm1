@@ -46,7 +46,14 @@ MRuby::CrossBuild.new("fm1-femtoruby") do |conf|
   conf.gembox "core"
   conf.gembox "stdlib"
   conf.gembox "shell"     # picoruby-shell + picoline: the R2P2 REPL itself, over whatever console HAL provides
-  # Not yet: "peripherals" / "peripheral_utils" (GPIO/UART/I2C/... Ruby wrappers) need their own ports/fm1 C
-  # files, which don't exist yet; picoruby-shinonome (fonts) and picoruby-keyboard need a display/USB keyboard
-  # we haven't wired up. Console-only R2P2 first.
+  # picoruby-shell's shell.rb requires 'gpio' in the *same* begin/rescue as 'littlefs'/'vfs': without it,
+  # those silently fall back to plain Dir instead of the flash-backed root volume Shell.setup_root_volume
+  # needs. picoruby-irq is picoruby-gpio's own dependency (its GPIO-interrupt event bridge). Neither gem
+  # itself needs a fm1-specific C port directory -- port/femtoruby/main.c implements their few required
+  # C functions directly, the same way it already does for picoruby-machine/picoruby-io-console.
+  conf.gem core: 'picoruby-gpio'
+  conf.gem core: 'picoruby-irq'
+  # Not yet: "peripherals" / "peripheral_utils" (UART/I2C/... Ruby wrappers beyond plain GPIO) need their
+  # own ports/fm1 C files, which don't exist yet; picoruby-shinonome (fonts) and picoruby-keyboard need a
+  # display/USB keyboard we haven't wired up. Console-only R2P2 first.
 end

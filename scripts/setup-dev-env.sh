@@ -44,6 +44,16 @@ fi
 
 (cd vendor/fm1-base && ./tools/setup_toolchain.sh --only jieli,ac79-sdk)
 
+# build_config/*.rb live in this repo, not vendor/picoruby's own build_config/ (a plain clone,
+# nothing of ours persists there) -- rake only finds a MRUBY_CONFIG by name inside the tree it
+# runs from, so this copies it in first. port/femtoruby/build.sh needs this one specifically: the
+# real R2P2 shell's libmruby.a (picoruby-shell/littlefs/vfs/gpio/irq/watchdog), not the smoke-test
+# "minimum"-only cut (build_config/fm1-femtoruby-smoketest.rb, not auto-built here -- copy and
+# `rake` it the same way if boot.rb's plain console smoke test is all that's needed).
+cp build_config/fm1-femtoruby.rb vendor/picoruby/build_config/fm1-femtoruby.rb
+jieli="$(realpath vendor/fm1-base/.toolchain/jieli/toolchain)"
+(cd vendor/picoruby && JIELI_TOOLCHAIN="$jieli" MRUBY_CONFIG=build_config/fm1-femtoruby.rb rake)
+
 # fm1-emu's fm1-core crate uses an unstable `if let` guard: needs nightly.
 if command -v rustup >/dev/null 2>&1; then
     rustup toolchain install nightly >/dev/null
