@@ -26,16 +26,6 @@ if [ ! -d vendor/felucca-bsp ]; then
     git clone https://github.com/hugelton/felucca-bsp vendor/felucca-bsp
 fi
 
-# Temporary: counters tracking usb_poll()/ep3_rx()'s own view of the EP3 RX interrupt bit,
-# chip/usb.c. Added while tracking down why typed input over the USB CDC console never reaches
-# the VM (output works fine; fm1-emu's own emulation of the bit is verified correct by a unit
-# test, cdc_over_ep3_reaches_the_ep3_rx_dma_address in vendor/fm1-emu -- so whatever is eating
-# it sits somewhere in this file, not there) -- see port/femtoruby/debug/boot-rx-diag.rb for the
-# boot.rb that reads them back out through Machine.uptime_formatted/stack_usage. Remove this
-# patch (and that file) once that investigation concludes.
-git -C vendor/felucca-bsp apply --check -R "$(realpath patches/felucca-bsp-usb-rx-debug.patch)" >/dev/null 2>&1 || \
-    git -C vendor/felucca-bsp apply "$(realpath patches/felucca-bsp-usb-rx-debug.patch)"
-
 if [ ! -d vendor/picoruby ]; then
     git clone https://github.com/picoruby/picoruby vendor/picoruby
 fi
