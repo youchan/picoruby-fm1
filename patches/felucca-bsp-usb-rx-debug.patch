@@ -1,8 +1,8 @@
 diff --git a/chip/usb.c b/chip/usb.c
-index c4f0bf4..328fcc9 100644
+index c4f0bf4..4724f87 100644
 --- a/chip/usb.c
 +++ b/chip/usb.c
-@@ -271,6 +271,11 @@ static struct {
+@@ -271,6 +271,17 @@ static struct {
      uint8_t rx_pend;             /* EP3 OUT packet seen, not yet taken (the ring was full) */
      uint32_t rx_pkts, tx_pkts;
  } cdc = {{0x00, 0xC2, 0x01, 0x00, 0, 0, 8}};   /* 115200 8N1 */
@@ -11,10 +11,43 @@ index c4f0bf4..328fcc9 100644
 +uint32_t debug_ep3_rx_csr, debug_ep3_rx_n, debug_ep3_rx_room_blocked;
 +uint32_t debug_ir_nonzero_polls, debug_ir_bit3_polls, debug_usb_poll_calls;
 +uint32_t debug_iu, debug_bus_reset_polls;
++/* sie_rd/sie_wr's own busy-wait timeout counters (all registers, not just S_INTRRX1): tests the
++ * theory that fm1-soc's CON1 "done" bit (now >= sie_done_at, sie_done_at = now + sie_cycles at
++ * write-time) never becomes true while run_fast's batched execution holds "now" from advancing
++ * between the SIE-start write and this busy-wait's own reads of CON1, so every SIE round trip
++ * here times out (n hits 0, sie_rd returns 0) instead of actually completing. */
++uint32_t debug_sie_rd_calls, debug_sie_rd_timeouts, debug_sie_wr_calls, debug_sie_wr_timeouts;
  #endif
  #if FELUCCA_NCM
  /* the network adapter (FELUCCA_NCM): one block in from the computer at a time (the poll fills ncm_rx packet by packet,
-@@ -2525,6 +2530,7 @@ static void ep3_rx(void)                                /* leaves the packet (NA
+@@ -1455,6 +1466,11 @@ static __attribute__((noinline)) void sie_wr(uint32_t r, uint32_t v)
+     fm1_usb_sie_wr_start(r, v);
+     while (!fm1_usb_sie_done() && --n)
+         ;
++#if FELUCCA_CDC
++    debug_sie_wr_calls++;
++    if (!n)
++        debug_sie_wr_timeouts++;
++#endif
+ #if SIE_INDEX_CACHE
+     if (r == S_INDEX) {
+         if (n)
+@@ -1475,8 +1491,14 @@ static __attribute__((noinline)) uint32_t sie_rd(uint32_t r)
+     if (!fm1_usb_sie_on())
+         return 0;
+     fm1_usb_sie_rd_start(r);
++#if FELUCCA_CDC
++    debug_sie_rd_calls++;
++#endif
+     while (!fm1_usb_sie_done())
+         if (!--n) {
++#if FELUCCA_CDC
++            debug_sie_rd_timeouts++;
++#endif
+             if (++usb.timeouts > 50u)
+                 usb.up = 0;
+             return 0;
+@@ -2525,6 +2547,7 @@ static void ep3_rx(void)                                /* leaves the packet (NA
      uint32_t csr, n, i;
      sie_wr(S_INDEX, 3);
      csr = sie_rd(S_RXCSR1) | (sie_rd(S_RXCSR2) << 8);
@@ -22,7 +55,7 @@ index c4f0bf4..328fcc9 100644
      if (!(csr & 1u)) {
          cdc.rx_pend = 0;
          return;
-@@ -2532,8 +2538,11 @@ static void ep3_rx(void)                                /* leaves the packet (NA
+@@ -2532,8 +2555,11 @@ static void ep3_rx(void)                                /* leaves the packet (NA
      n = sie_rd(S_RXCOUNT1) | (sie_rd(S_RXCOUNT2) << 8);
      if (n > 64u)
          n = 64u;
@@ -35,7 +68,7 @@ index c4f0bf4..328fcc9 100644
      cdc.rx_pend = 0;
      fm1_usb_rx_sync();
      for (i = 0; i < n; i++)
-@@ -4010,6 +4019,7 @@ static void usb_poll(void)                              /* TIMER5 ISR, 2 kHz */
+@@ -4010,6 +4036,7 @@ static void usb_poll(void)                              /* TIMER5 ISR, 2 kHz */
          return;
      }
  #endif
@@ -43,7 +76,7 @@ index c4f0bf4..328fcc9 100644
      if (!usb.up)
          return;
      if (fm1_usb_sof_take()) {                           /* SOF pending: NOT a reliable "host is there" */
-@@ -4129,11 +4139,24 @@ static void usb_poll(void)                              /* TIMER5 ISR, 2 kHz */
+@@ -4129,11 +4156,24 @@ static void usb_poll(void)                              /* TIMER5 ISR, 2 kHz */
          ep1_tx();
  #endif
  #if FELUCCA_CDC

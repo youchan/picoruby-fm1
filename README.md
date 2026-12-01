@@ -91,11 +91,20 @@ vendor/fm1-emu/target/release/fm1-emu --fwsc apps/keybeep/build/keybeep.fwsc \
 
 ```bash
 cd vendor/fm1-emu
-cargo +nightly run --release -p fm1-live -- --usb --fwsc \
-    ../../port/femtoruby/build/r2p2-femtoruby-fm1.fwsc
+cargo +nightly run --release -p fm1-live -- --usb --bin \
+    ../../port/femtoruby/build/r2p2-femtoruby-fm1-emu.bin --entry 0x02000120
 # => USB: CDC console on /dev/pts/N (connect with: screen /dev/pts/N, or minicom -D /dev/pts/N)
 screen /dev/pts/N
 ```
+
+`--fwsc` ではなく `--bin` + `-emu.bin` (`build.sh` が実機フラッシュ用の `r2p2-femtoruby-fm1.bin` と
+並べて作る別ファイル): `--bin` は常にファイルの先頭バイトを XIP_BASE (`0x02000000`,
+`fm1-soc/src/lib.rs`) にマップする一方、`r2p2-femtoruby-fm1.bin` の先頭バイトは `_start`
+(`0x02000120`, felucca-bsp の実機 SPL ローダー規約どおり) なので、素の `r2p2-femtoruby-fm1.bin` を
+そのまま `--bin` に渡すと全アドレスが 0x120 バイトずれる。ズレた先には意味のないバイト列が並んで
+いて、たいてい数千命令以内に `Decode(UnknownInstruction ...)` で落ちる — ブート処理のどこにも
+本当の原因はない。`-emu.bin` は先頭に 0x120 バイトの パディングを足しただけの、エミュレータ専用の
+コピー (実機に焼く `r2p2-femtoruby-fm1.bin` 自体は変更なし)。
 
 **先に `fm1-live` を起動してから `screen` で繋ぐと起動バナーを見逃す** (バナーは接続前にもう
 送信済みで、`screen` が繋いだ時点のカーネル側 PTY バッファの中身次第になる — `screen` 自身が

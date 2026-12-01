@@ -76,4 +76,16 @@ for at, part in sorted([(rt_load, rt), (load, data)]):
 img += b"\xff" * (-len(img) % 4)
 open(f"{out}/r2p2-femtoruby-fm1.bin", "wb").write(img)
 print(f"r2p2-femtoruby-fm1.bin: {len(img)} bytes")
+
+# A second copy for fm1-emu/fm1-live's --bin, not for flashing: --bin always maps its file's byte 0
+# at XIP_BASE (0x02000000, fm1-soc/src/lib.rs), but r2p2-femtoruby-fm1.bin's byte 0 is _start
+# (0x02000120, matching felucca-bsp's real SPL loader convention, crt0.S's own comment) -- loaded
+# raw, every address the emulator computes is 0x120 off, which free-runs through whatever garbage
+# sits there and reliably ends in "Decode(UnknownInstruction ...)" within the first few thousand
+# instructions, nowhere near anything this port's code actually does. --entry stays 0x02000120 (an
+# address *within* this padded file now, not the file's own start):
+#   fm1-live --usb --bin r2p2-femtoruby-fm1-emu.bin --entry 0x02000120
+with open(f"{out}/r2p2-femtoruby-fm1-emu.bin", "wb") as f:
+    f.write(b"\xff" * 0x120 + img)
+print(f"r2p2-femtoruby-fm1-emu.bin: {0x120 + len(img)} bytes (fm1-live/fm1-emu testing only)")
 PY

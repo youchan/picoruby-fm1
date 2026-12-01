@@ -167,10 +167,11 @@ bool Machine_get_unique_id(char *id_str) { (void)id_str; return false; }
 bool Machine_tud_mounted_q(void) { return usb.config != 0; }
 uint32_t Machine_stack_usage(void)
 {
-    /* Temporary diagnostic, not real stack usage: cross-checks Machine.uptime_formatted's "z"
-     * (debug_ir_nonzero_polls) through a totally different Ruby-to-C path (plain integer return,
-     * no snprintf) in case that one is lying somehow. */
-    return debug_ir_nonzero_polls;
+    /* Temporary diagnostic, not real stack usage: debug_sie_rd_timeouts -- tests whether sie_rd()'s
+     * own busy-wait (chip/usb.c, "while (!fm1_usb_sie_done()) if (!--n) ...") is the thing actually
+     * eating every RX interrupt poll, by timing out on every single SIE round trip instead of ever
+     * seeing fm1-soc's CON1 done bit go high. */
+    return debug_sie_rd_timeouts;
 }
 bool Machine_set_hwclock(const struct timespec *ts) { (void)ts; return false; }
 bool Machine_get_hwclock(struct timespec *ts) { (void)ts; return false; }
@@ -179,13 +180,17 @@ void Machine_reboot(void) { fm1_reboot(); }
 uint64_t Machine_uptime_us(void) { return (uint64_t)ms * 1000u; }
 void Machine_uptime_formatted(char *buf, int maxlen)
 {
-    /* Temporary diagnostic (not uptime): felucca-bsp's usb_poll() counters, chip/usb.c.
-     * g=usb.config (0/1 at last poll), o=usb_cdc_on, r=polls that saw a bus reset (iu&0x04),
-     * z=polls that saw any RX-pending bit (ir!=0), c=ep3_rx() calls. */
-    snprintf(buf, (size_t)maxlen, "g%u o%u r%u z%u c%u",
+    /* Temporary diagnostic (not uptime): felucca-bsp's usb_poll()/sie_rd() counters, chip/usb.c.
+     * Kept to 20 bytes (c_Machine_uptime_formatted's own fixed buf[20], picoruby-mrubyc/machine.c --
+     * not ours to resize): g=usb.config (0/1 at last poll), o=usb_cdc_on, r=polls that saw a bus
+     * reset (iu&0x04), z=polls that saw any RX-pending bit (ir!=0), c=ep3_rx() calls, t=sie_rd()
+     * calls that timed out (Machine.stack_usage duplicates t for a second, snprintf-free
+     * cross-check). usb.up itself isn't exposed here but stops at 50 consecutive sie_rd/sie_wr
+     * timeouts (chip/usb.c). */
+    snprintf(buf, (size_t)maxlen, "g%uo%ur%uz%uc%ut%u",
              (unsigned)debug_usb_config, (unsigned)debug_usb_cdc_on,
              (unsigned)debug_bus_reset_polls, (unsigned)debug_ir_nonzero_polls,
-             (unsigned)debug_ep3_rx_calls);
+             (unsigned)debug_ep3_rx_calls, (unsigned)debug_sie_rd_timeouts);
 }
 bool Machine_bootsel_pressed_q(void) { return false; }
 void Machine_tud_task(void) {}           /* usb_poll() already runs every timer5 tick */
