@@ -7,8 +7,9 @@
  * outright -- Estalloc's own "Fatal error: Out of memory." abort, not a slow boot -- confirmed by
  * tracing the exact HAL call that printed it. 256 KB borrows from the ~336 KB "pool" region above
  * the old 96 KB window (0x01C20000..0x01C74000, fm1-base's own name for it) that stops well short
- * of the real boundary, _guard0 below (the user stack's own guard page) -- ~80 KB of that pool is
- * still unclaimed here for whatever grows next. */
+ * of the real boundary, _guard0 below (the user stack's own guard page). Now 384 KB: +128 KB for
+ * main.c's littlefs RAM disk, which the real shell does format, mount and fill with its /bin
+ * executables -- ~48 KB of that pool is still unclaimed here for whatever grows next. */
 MEMORY
 {
     /* Widened from hwtest's 0x8DFBC (~567 KB, fm1-base's usual app-slot convention, which reserves
@@ -20,7 +21,7 @@ MEMORY
      * the narrower region by ~155 KB; this fits it with headroom to spare. */
     XIP    (rx)  : ORIGIN = 0x02000120, LENGTH = 0xDFEE0
     RAMTEXT (rwx): ORIGIN = 0x01C00000, LENGTH = 0x6000
-    RAM    (rwx) : ORIGIN = 0x01C08000, LENGTH = 256K
+    RAM    (rwx) : ORIGIN = 0x01C08000, LENGTH = 384K   /* +128 KB: main.c's littlefs RAM disk */
     NOINIT (rw)  : ORIGIN = 0x01C7C000, LENGTH = 0x3D50
 }
 SECTIONS

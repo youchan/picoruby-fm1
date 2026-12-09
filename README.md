@@ -115,16 +115,14 @@ attach 時に pending input を flush する実装だとまず見えない)。�
 同じものが保たれる (`CdcPort` は実際のケーブル切断でしか PTY を作り直さない。チップリセット直後の
 再エニュメレーション中は単に `cdc_connected()` が一瞬 false になるだけ) ので、繋ぎ直しは不要。
 
-## 既知の問題: 本物の R2P2 シェル起動時のクラッシュ (2026-12-09 時点)
+## R2P2 シェル起動までの記録: 解決済み (2026-12-09)
 
 `port/femtoruby/build.sh` は今、スモークテスト用の `boot.rb` ではなく本物の R2P2 シェル
 (`vendor/picoruby/mrbgems/picoruby-r2p2/mrblib/main_task.rb`) をコンパイルしている
 (`MAIN_TASK_RB` で `boot.rb` に戻せる)。`main.c` に `Watchdog_*`/`GPIO_*`/`IRQ_*`/
 `picorb_random_bytes` を実装し、`build_config/fm1-femtoruby.rb` に `gpio`/`irq` ジェムを
-追加して、リンクと起動自体はできるようになった。ここまでの調査で踏んだ段階と、今止まっている
-場所を記録しておく。
-
-**解決済み:**
+追加して、リンクと起動自体はできるようになった。シェルの入力待ちループに入るまでに踏んだ
+問題を記録しておく。
 
 1. **ヒープ不足で `mrbc_alloc_out_of_memory()` → `mrbc_hal_abort()` が起きて無限ループで
    止まる。** `HEAP_SIZE` が 48 KB (`app.ld` の 96 KB RAM window) のままで、
@@ -136,37 +134,58 @@ attach 時に pending input を flush する実装だとまず見えない)。�
    `cli; goto self` で無限停止) にヒットし、その呼び出し元 `mrbc_alloc_out_of_memory` が
    `mrbc_hal_write(2, msg, 28)` で渡していた文字列アドレスを ELF の `.text` から直接
    読んで判明した ("Fatal error: Out of memory.")。`HEAP_SIZE` を 192 KB、`app.ld` の
-   RAM window を 96 KB→256 KB に増やして解消 (スタックガード領域の手前まで使っていない
-   "pool" 領域がまだ ~80 KB 残っている)。
+   RAM window を 96 KB→256 KB に増やして解消。
 2. **`Machine.set_hwclock(0)` が `false` を返すと `RuntimeError` で `main_task` が
    即死する。** `main_task.rb` はこれを `begin/rescue` の外で無条件に呼ぶので、
    `picoruby-machine` の mrubyc バインディング (`Machine_set_hwclock` が false を返すと
    `mrbc_raise`) に直撃する。`Machine_set_hwclock`/`get_hwclock` を `ms` (uptime) から
    のオフセットを持つ簡易ソフトウェアクロックとして実装し、常に成功を返すようにした。
+3. **起動 ~1.2 秒ごとのリセットループ (以前「bus-invalid, `pc`=0, NULL 関数ポインタか」と
+   していたもの)。** 本当の原因は newlib の syscall スタブの**名前**だった。JieLi の newlib
+   (`libg.a`) は `_fstat_r` → `fstat`、`_write_r` → `write` のように reentrant ラッパーが
+   *アンダースコアなし*の名前を呼ぶ構成で、しかも `libg.a` 自身がその名前のフォールバック
+   (`sysfstat.o` など、中身は `_fstat_r` を呼び返すだけ) を持っている。`main.c` は
+   `_fstat` などアンダースコア付きしか定義していなかった (誰も参照しないので
+   `--gc-sections` で消えていた) ため、littlefs が未フォーマットの volume を見て出す
+   `LFS_ERROR` の `printf` (`__smakebuf_r` → `_fstat_r`) で `fstat` ⇔ `_fstat_r` が無限に
+   呼び合い、スタックが RAM を全部突き抜けて MMIO まで降りていった。積まれた戻りアドレスが
+   `0x10008` の bit 3 を立てて**core 1 をゴミのエントリ (`fm1_fatal_stubs` の途中) から
+   起動**させ、core 1 が即フォルト → core 1 側の `fm1_fault_c` → `fm1_reboot()` (PR_PWR
+   リセット)。cpu0 の `fm1_fault_c` を狙った `FM1_TRACE_AT_PC` が当たらず、`fm1_crash` が
+   全部 0 だったのはこのため。`fstat`/`write`/`read`/`close`/`lseek`/`sbrk`/`kill`/`getpid`/
+   `gettimeofday` をアンダースコアなしの名前で `main.c` に定義して解消 (`gettimeofday` は
+   `Time.now` 経由で同じ再帰に入っていた。`isatty` だけは `libg.a` 側が `_isatty` を呼ぶので
+   そのまま)。リンク後にどのラッパーが何を呼ぶかは、`objdump -t` で `_*_r` を拾って
+   `fm1-emu --list` で中の `call`/`goto` 先を見れば機械的に確認できる。
+4. **littlefs の `No more free space` で `main_task` が終了する。** 3 を直すと
+   `Shell.setup_root_volume` が実際に volume をフォーマット・マウントするようになり、
+   8 KB (1 KB × 8 ブロック) の RAM ディスクが `setup_system_files` のディレクトリツリー
+   (ディレクトリ 1 つにメタデータ 2 ブロック) で埋まった。64 KB でもまだ足りず、`/bin` に
+   書き出される 35 個の実行ファイル (バイトコード計 ~34 KB、1 ファイル最低 1 ブロック) の
+   あとの `/etc/init.d/r2p2` の書き込みで `No space left on device` になった。
+   `LFS_RAM_BLOCK_COUNT` を 128 (128 KB) に、`app.ld` の RAM window を 256 KB→384 KB に
+   増やして解消 (`_guard0` = `0x01C74000` の手前にまだ ~48 KB 残っている)。RAM ディスク
+   なので電源を切れば消える — 本当の解決は実フラッシュのセクタ (`fm1_flash.h`) を使うこと。
 
-**今止まっている問題:** 上の 2 つを直したら、今度は起動のもっと早い段階 (`uptime_ms=0`,
-TIMER4 が 1 tick も進む前) で別のクラッシュが起きるようになった。`fm1_crash`
-(`chip/fm1_irq.h`, `.noinit` に置かれてリセットをまたいで残る) を次回起動時に読んで
-`picorb_hal_write` で出す診断コードを `main.c`/`app_main()` に入れて確認したところ
-`dbg=0x10` (`FM1_DBG_MSG` bit 4 = bus-invalid: 未マップ領域への fetch/read/write)。
-`emu=0` なのでスタックガード/PC-limit 違反ではなく、`pc`/`rets`/`psr`/`icfg` が全部 0
-という不自然な値 — NULL 関数ポインタ経由のジャンプを疑っている。
+**確認できていること:** `fm1-live --usb` の CDC コンソールで、volume のフォーマット →
+ディレクトリ作成 → `/bin` への 35 個の書き出し → `/etc/init.d/r2p2` の読み込み
+(`No app found`、アプリ未配置なので正常) → `Starting shell...` → `$> ` プロンプトまで通る。
+`ls /bin`・`df`・`irb` (`puts 1 + 2` → `3`、`exit` でシェルに戻る) が動く。ヘッドレスの
+`fm1-emu` でも 10 秒間リセットなし・core 1 の起動なし。**確認できていないこと:** 実機。
 
-これを直接捕まえるため、`vendor/fm1-emu` の `fm1-core` に汎用の `FM1_TRACE_AT_PC=<hex>`
-(指定アドレスに実行が達した瞬間からフルトレースを有効化する、`fetch_at` にフックした
-機構。既存の `FM1_TRACE_FROM_RX` と同じ発想の一般化版) を追加し、`fm1_fault_c`
-(例外ハンドラ本体) のアドレスで狙ったが、90 秒待っても一度もヒットしなかった。
-その代わりログには `USB: "Felucca" ... on the bus` が間隔を置かずに何度も連続して出る
-ようになっており (リアルタイム比は 0.04–0.05x まで低下)、**今の症状は
-`fm1_fault_c` を経由しない、もっと速いリセットループに変わっている**可能性がある
-(`fm1_cstart()` の `guard.failed >= 2u → fm1_enter_uboot()` パス、watchdog 経由のリセット、
-または別のガード違反ルートを次に疑うべき)。
+**未実装で目についたもの:** `Machine_get_unique_id` がスタブ (`false`) のままなので
+`Machine.unique_id` が `nil` になり、`/etc/machine-id` の書き込みが
+`Failed to save: /etc/machine-id (undefined local variable or method 'bytesize' for NilClass)`
+で失敗する (起動は続く)。
 
-次に続けるならここから: `FM1_TRACE_AT_PC` を `fm1_cstart`/`fm1_enter_uboot`/
-`fm1_wdt_arm` 呼び出し直後などに変えて再実行するか、`fm1_crash.magic` のチェックを
-`fm1_cstart()` の一番最初 (`usb_start()` より前、ガード/ウォッチドッグ設定より前) に
-動かして、本当に `fm1_fault_c` 経由のクラッシュがまだ起きているのかどうかを先に
-確認する。
+**エミュレーターでの注意:** 起動中の `Press 's' to skip running /etc/init.d/r2p2` の
+2 秒間に打った文字は skip 判定に食われる (`ls` の `s` でも skip になる)。プロンプトが
+出てから打つこと。
+
+**残っている疑問:** 3 の暴走で cpu0 のスタックは `_guard0` (`0x01C74000`) を下に越えて
+いったはずなのに、`fm1_guard_enable(FM1_GUARD_STACK ...)` のスタックガードは発火しなかった
+(`fm1_crash.emu=0`)。ガードの設定か、エミュレーターの模倣のどちらかが期待どおりに
+なっていない。
 
 ## 次のステップ
 

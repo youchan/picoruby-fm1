@@ -32,6 +32,7 @@
 
 #include <time.h>
 #include <sys/stat.h>
+#include <sys/time.h>                    /* gettimeofday (newlib stub, next to Machine_get_hwclock) */
 #include "estalloc_mrubyc.h"             /* PICORB_ESTALLOC_MRUBYC_INIT: must run before mrbc_init() */
 #include "hal.h"                         /* picoruby-machine: picorb_hal_* -> mrbc_hal_* (PICORB_VM_MRUBYC) */
 #include "machine.h"                     /* picoruby-machine: Machine_*, machine_sleep_result_t */
@@ -188,6 +189,17 @@ bool Machine_get_hwclock(struct timespec *ts)
     ts->tv_sec = (time_t)(hwclock_offset_s + (int64_t)(ms / 1000u));
     ts->tv_nsec = (long)(ms % 1000u) * 1000000L;
     return true;
+}
+/* newlib's time()/Time.now land here via _gettimeofday_r -> gettimeofday (the plain name: see the
+ * "newlib stubs" section below for why, and what happens without it): the same software clock. */
+int gettimeofday(struct timeval *__restrict tv, void *__restrict tz)
+{
+    (void)tz;
+    struct timespec ts;
+    Machine_get_hwclock(&ts);
+    tv->tv_sec = ts.tv_sec;
+    tv->tv_usec = (suseconds_t)(ts.tv_nsec / 1000L);
+    return 0;
 }
 void Machine_exit(int status) { (void)status; }
 void Machine_reboot(void) { fm1_reboot(); }
@@ -350,7 +362,14 @@ long ENV_get_timezone_offset(void) { return 0; }
  * (fm1_flash.h) once something actually calls Dir/File. */
 #include "lfs.h"
 #define LFS_RAM_BLOCK_SIZE 1024u
-#define LFS_RAM_BLOCK_COUNT 8u            /* 8 KB total */
+#define LFS_RAM_BLOCK_COUNT 128u          /* 128 KB total: the real R2P2 shell does mount this now
+                                           * (Shell.setup_root_volume), then writes its directory
+                                           * tree (two metadata blocks per directory) and 35
+                                           * /bin executables (~34 KB of bytecode, at least a
+                                           * block each) -- 8 KB ended main_task before the
+                                           * prompt, 64 KB still failed writing /etc/init.d/r2p2
+                                           * ("No space left on device"). Volatile either way:
+                                           * real flash sectors (fm1_flash.h) are the real fix. */
 #define LFS_RAM_PAGE_SIZE 256u
 static uint8_t lfs_ram_storage[LFS_RAM_BLOCK_SIZE * LFS_RAM_BLOCK_COUNT];
 
@@ -392,9 +411,22 @@ void littlefs_hal_init_config(struct lfs_config *cfg)
 void littlefs_hal_erase_all(void) { memset(lfs_ram_storage, 0xff, sizeof lfs_ram_storage); }
 
 /* ------------------------------------------------------------------------------- newlib stubs --- */
-/* The usual freestanding-newlib syscall stub set (no real OS underneath): nothing here is on the
- * hot path -- the VM's own allocator (Estalloc, over heap_pool below) never calls malloc, so _sbrk
- * failing closed is deliberate, not a placeholder to come back to. */
+/* The freestanding-newlib syscall stub set (no real OS underneath): nothing here is on the hot
+ * path -- the VM's own allocator (Estalloc, over heap_pool below) never calls malloc, so sbrk
+ * failing closed is deliberate, not a placeholder to come back to.
+ *
+ * Names matter here: JieLi's newlib (libg.a) is built so that the reentrant wrappers call the
+ * *plain* names -- _fstat_r -> fstat, _write_r -> write, _read_r -> read, _close_r -> close,
+ * _lseek_r -> lseek, _sbrk_r -> sbrk, _kill_r -> kill, _getpid_r -> getpid (and
+ * _gettimeofday_r -> gettimeofday, defined next to Machine_get_hwclock above) -- and libg.a's own fallback definitions of those plain
+ * names (sysfstat.o, syswrite.o, ...) just call the _r wrapper straight back. With only the
+ * usual underscore names defined here (_fstat etc., which nothing references, so --gc-sections
+ * dropped them), the first stdio call -- littlefs's LFS_ERROR printf on an unformatted volume,
+ * via __smakebuf_r -> _fstat_r -- recursed fstat <-> _fstat_r forever: the stack ran down
+ * through all of RAM into MMIO, a pushed return address set 0x10008 bit 3 and released core 1
+ * from garbage, and core 1's immediate fault reset the chip ~1.2 s into every boot. Defining the
+ * plain names here keeps libg.a's recursive fallbacks from ever being linked. isatty is the one
+ * exception: libg.a's isatty calls _isatty, so that one keeps its underscore. */
 void _exit(int status)                  /* newlib's abort() -> _exit(); nothing to return to here */
 {
     (void)status;
@@ -403,14 +435,26 @@ void _exit(int status)                  /* newlib's abort() -> _exit(); nothing 
         ;
 }
 int _isatty(int fd) { (void)fd; return 0; }
-int _read(int fd, char *buf, int len) { (void)fd; (void)buf; (void)len; return 0; }
-int _write(int fd, const char *buf, int len) { (void)fd; return picorb_hal_write(1, buf, len); }
-int _close(int fd) { (void)fd; return -1; }
-long _lseek(int fd, long off, int whence) { (void)fd; (void)off; (void)whence; return -1; }
-int _fstat(int fd, struct stat *st) { (void)fd; (void)st; return -1; }
-int _kill(int pid, int sig) { (void)pid; (void)sig; return -1; }
-int _getpid(void) { return 1; }
-void *_sbrk(int incr) { (void)incr; return (void *)-1; }   /* no newlib heap: Estalloc owns heap_pool */
+/* (prototypes exactly as sys/unistd.h declares them: it reaches this file through the toolchain's
+ * own headers, so any other spelling is a "conflicting types" error) */
+_READ_WRITE_RETURN_TYPE read(int fd, void *buf, size_t len) { (void)fd; (void)buf; (void)len; return 0; }
+_READ_WRITE_RETURN_TYPE write(int fd, const void *buf, size_t len)
+{
+    (void)fd;
+    return picorb_hal_write(1, buf, (int)len);
+}
+int close(int fd) { (void)fd; return -1; }
+off_t lseek(int fd, off_t off, int whence) { (void)fd; (void)off; (void)whence; return -1; }
+int fstat(int fd, struct stat *st)       /* a character device: stdio line-buffers it, no seeking */
+{
+    (void)fd;
+    memset(st, 0, sizeof *st);
+    st->st_mode = S_IFCHR;
+    return 0;
+}
+int kill(pid_t pid, int sig) { (void)pid; (void)sig; return -1; }   /* _kill_r -> kill, abort()'s raise() path */
+pid_t getpid(void) { return 1; }                                     /* _getpid_r -> getpid */
+void *sbrk(ptrdiff_t incr) { (void)incr; return (void *)-1; }    /* no newlib heap: Estalloc owns heap_pool */
 
 /* -------------------------------------------------------------------------------- picorb_hal_* --- */
 static volatile uint32_t irq_nesting;
