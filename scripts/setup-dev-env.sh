@@ -27,8 +27,12 @@ if [ ! -d vendor/felucca-bsp ]; then
 fi
 
 if [ ! -d vendor/picoruby ]; then
-    git clone https://github.com/picoruby/picoruby vendor/picoruby
+    git clone --recursive https://github.com/picoruby/picoruby vendor/picoruby
 fi
+# picoruby's build needs its submodules (mruby, mruby-compiler, ...): without them rake dies at
+# once with "cannot load such file -- mruby/core_ext". Also repairs a clone made without
+# --recursive (as this script used to make), which the -d check above would otherwise skip.
+git -C vendor/picoruby submodule update --init --recursive
 
 # picoruby-machine's Machine.posix? guesses "not one of these known embedded platforms, so
 # it must be POSIX" -- wrong for our new "fm1" RUBY_PLATFORM (Platform_name in port/femtoruby/
