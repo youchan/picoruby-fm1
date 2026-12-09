@@ -27,12 +27,17 @@ DEFINES="-DPICORB_PLATFORM_FM1 -DMRBC_REQUIRE_32BIT_ALIGNMENT=1 -DMRBC_CONVERT_C
   -DMAX_VM_COUNT=255 -DMAX_REGS_SIZE=255"
 # Must match build_config/fm1-femtoruby.rb's conf.cc.defines exactly: this compiles against the same
 # libmruby.a, and a mismatch here is an ABI mismatch (struct layouts, MRBC_* behaviour), not a warning.
+# Prism's headers moved inside mruby-compiler: lib/prism/include up to picoruby's 2026-12-09
+# "sync mruby" (4accf7f9), vendor/prism/include from then on. Use whichever this checkout has.
+PRISM_INC="$PICORUBY/mrbgems/mruby-compiler/vendor/prism/include"
+[ -f "$PRISM_INC/prism.h" ] || PRISM_INC="$PICORUBY/mrbgems/mruby-compiler/lib/prism/include"
+[ -f "$PRISM_INC/prism.h" ] || { echo "no prism.h under $PICORUBY/mrbgems/mruby-compiler/{vendor,lib}/prism/include"; exit 1; }
 INCLUDES="-I$TC/pi32v2/include -I$BSP/chip \
   -I$PICORUBY/mrbgems/picoruby-machine/include -I$PICORUBY/mrbgems/picoruby-mrubyc/include \
   -I$PICORUBY/mrbgems/picoruby-mrubyc/lib/mrubyc/src -I$PICORUBY/mrbgems/picoruby-io-console/include \
   -I$PICORUBY/mrbgems/picoruby-watchdog/include -I$PICORUBY/mrbgems/picoruby-gpio/include \
   -I$PICORUBY/mrbgems/picoruby-irq/include -I$PICORUBY/mrbgems/picoruby-random/include \
-  -I$PICORUBY/mrbgems/mruby-compiler/include -I$PICORUBY/mrbgems/mruby-compiler/lib/prism/include \
+  -I$PICORUBY/mrbgems/mruby-compiler/include -I$PRISM_INC \
   -I$PICORUBY/build/prism/include -I$PICORUBY/include -I$PRB_BUILD/include \
   -I$PICORUBY/mrbgems/picoruby-littlefs/lib/littlefs"
 
