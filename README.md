@@ -115,6 +115,59 @@ attach 時に pending input を flush する実装だとまず見えない)。�
 同じものが保たれる (`CdcPort` は実際のケーブル切断でしか PTY を作り直さない。チップリセット直後の
 再エニュメレーション中は単に `cdc_connected()` が一瞬 false になるだけ) ので、繋ぎ直しは不要。
 
+## 既知の問題: 本物の R2P2 シェル起動時のクラッシュ (2026-12-09 時点)
+
+`port/femtoruby/build.sh` は今、スモークテスト用の `boot.rb` ではなく本物の R2P2 シェル
+(`vendor/picoruby/mrbgems/picoruby-r2p2/mrblib/main_task.rb`) をコンパイルしている
+(`MAIN_TASK_RB` で `boot.rb` に戻せる)。`main.c` に `Watchdog_*`/`GPIO_*`/`IRQ_*`/
+`picorb_random_bytes` を実装し、`build_config/fm1-femtoruby.rb` に `gpio`/`irq` ジェムを
+追加して、リンクと起動自体はできるようになった。ここまでの調査で踏んだ段階と、今止まっている
+場所を記録しておく。
+
+**解決済み:**
+
+1. **ヒープ不足で `mrbc_alloc_out_of_memory()` → `mrbc_hal_abort()` が起きて無限ループで
+   止まる。** `HEAP_SIZE` が 48 KB (`app.ld` の 96 KB RAM window) のままで、
+   littlefs/vfs/shell/gpio/irq/watchdog を積んだ本物のシェルの起動時アロケーションを食い
+   尽くしていた。症状は「USB enumeration が 5 秒で失敗する」という全く関係なさそうな形で
+   出る (`fm1-live` 側の固定タイムアウト) — 原因は `FM1_IRQ_LOG=1` で `ie=false` が
+   ずっと続いているのを見つけ、`FM1_TRACE=1` で命令トレースを取って、`cli` 実行命令の
+   アドレスを `mrbc_hal_disable_irq` 以外も含めて全部 grep したら `mrbc_hal_abort` (
+   `cli; goto self` で無限停止) にヒットし、その呼び出し元 `mrbc_alloc_out_of_memory` が
+   `mrbc_hal_write(2, msg, 28)` で渡していた文字列アドレスを ELF の `.text` から直接
+   読んで判明した ("Fatal error: Out of memory.")。`HEAP_SIZE` を 192 KB、`app.ld` の
+   RAM window を 96 KB→256 KB に増やして解消 (スタックガード領域の手前まで使っていない
+   "pool" 領域がまだ ~80 KB 残っている)。
+2. **`Machine.set_hwclock(0)` が `false` を返すと `RuntimeError` で `main_task` が
+   即死する。** `main_task.rb` はこれを `begin/rescue` の外で無条件に呼ぶので、
+   `picoruby-machine` の mrubyc バインディング (`Machine_set_hwclock` が false を返すと
+   `mrbc_raise`) に直撃する。`Machine_set_hwclock`/`get_hwclock` を `ms` (uptime) から
+   のオフセットを持つ簡易ソフトウェアクロックとして実装し、常に成功を返すようにした。
+
+**今止まっている問題:** 上の 2 つを直したら、今度は起動のもっと早い段階 (`uptime_ms=0`,
+TIMER4 が 1 tick も進む前) で別のクラッシュが起きるようになった。`fm1_crash`
+(`chip/fm1_irq.h`, `.noinit` に置かれてリセットをまたいで残る) を次回起動時に読んで
+`picorb_hal_write` で出す診断コードを `main.c`/`app_main()` に入れて確認したところ
+`dbg=0x10` (`FM1_DBG_MSG` bit 4 = bus-invalid: 未マップ領域への fetch/read/write)。
+`emu=0` なのでスタックガード/PC-limit 違反ではなく、`pc`/`rets`/`psr`/`icfg` が全部 0
+という不自然な値 — NULL 関数ポインタ経由のジャンプを疑っている。
+
+これを直接捕まえるため、`vendor/fm1-emu` の `fm1-core` に汎用の `FM1_TRACE_AT_PC=<hex>`
+(指定アドレスに実行が達した瞬間からフルトレースを有効化する、`fetch_at` にフックした
+機構。既存の `FM1_TRACE_FROM_RX` と同じ発想の一般化版) を追加し、`fm1_fault_c`
+(例外ハンドラ本体) のアドレスで狙ったが、90 秒待っても一度もヒットしなかった。
+その代わりログには `USB: "Felucca" ... on the bus` が間隔を置かずに何度も連続して出る
+ようになっており (リアルタイム比は 0.04–0.05x まで低下)、**今の症状は
+`fm1_fault_c` を経由しない、もっと速いリセットループに変わっている**可能性がある
+(`fm1_cstart()` の `guard.failed >= 2u → fm1_enter_uboot()` パス、watchdog 経由のリセット、
+または別のガード違反ルートを次に疑うべき)。
+
+次に続けるならここから: `FM1_TRACE_AT_PC` を `fm1_cstart`/`fm1_enter_uboot`/
+`fm1_wdt_arm` 呼び出し直後などに変えて再実行するか、`fm1_crash.magic` のチェックを
+`fm1_cstart()` の一番最初 (`usb_start()` より前、ガード/ウォッチドッグ設定より前) に
+動かして、本当に `fm1_fault_c` 経由のクラッシュがまだ起きているのかどうかを先に
+確認する。
+
 ## 次のステップ
 
 - `vendor/picoruby` の mrbc (バイトコードコンパイラ) をホストの CRuby でビルド

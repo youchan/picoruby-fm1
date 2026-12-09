@@ -1,9 +1,14 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 /* Memory map for R2P2/FemtoRuby on the bare FM-1 (felucca-bsp, no fm1-base). Copied from
  * felucca-bsp's examples/hwtest/app.ld (the proven, working layout): same XIP/RAMTEXT/NOINIT
- * regions and stack placement. The only change from hwtest is none yet -- still the
- * conservative 96 KB RAM window; the ~336 KB above it (0x01C20000..0x01C74000, fm1-base calls
- * it "the pool") is unused here and is the first place to grow the Ruby heap into once this boots. */
+ * regions and stack placement. RAM is now 256 KB, not hwtest's original conservative 96 KB:
+ * growing the real R2P2 shell's gembox (littlefs/vfs/shell/gpio/irq/watchdog, port/femtoruby/
+ * build.sh) past the smoke test's "minimum" ran its 48 KB heap_pool (main.c) out of memory
+ * outright -- Estalloc's own "Fatal error: Out of memory." abort, not a slow boot -- confirmed by
+ * tracing the exact HAL call that printed it. 256 KB borrows from the ~336 KB "pool" region above
+ * the old 96 KB window (0x01C20000..0x01C74000, fm1-base's own name for it) that stops well short
+ * of the real boundary, _guard0 below (the user stack's own guard page) -- ~80 KB of that pool is
+ * still unclaimed here for whatever grows next. */
 MEMORY
 {
     /* Widened from hwtest's 0x8DFBC (~567 KB, fm1-base's usual app-slot convention, which reserves
@@ -15,7 +20,7 @@ MEMORY
      * the narrower region by ~155 KB; this fits it with headroom to spare. */
     XIP    (rx)  : ORIGIN = 0x02000120, LENGTH = 0xDFEE0
     RAMTEXT (rwx): ORIGIN = 0x01C00000, LENGTH = 0x6000
-    RAM    (rwx) : ORIGIN = 0x01C08000, LENGTH = 96K
+    RAM    (rwx) : ORIGIN = 0x01C08000, LENGTH = 256K
     NOINIT (rw)  : ORIGIN = 0x01C7C000, LENGTH = 0x3D50
 }
 SECTIONS

@@ -171,8 +171,24 @@ void Machine_busy_wait_us(uint32_t us)
 bool Machine_get_unique_id(char *id_str) { (void)id_str; return false; }
 bool Machine_tud_mounted_q(void) { return usb.config != 0; }
 uint32_t Machine_stack_usage(void) { return 0; }
-bool Machine_set_hwclock(const struct timespec *ts) { (void)ts; return false; }
-bool Machine_get_hwclock(struct timespec *ts) { (void)ts; return false; }
+/* No battery-backed RTC on this chip, but a bare "not supported" (false) isn't safe here: R2P2's
+ * own main_task.rb calls Machine.set_hwclock(0) unguarded (not in its begin/rescue), and
+ * picoruby-machine's mrubyc binding (src/mrubyc/machine.c) raises RuntimeError on a false return
+ * -- an uncaught exception that kills the whole task before it ever reaches the real shell
+ * startup below it. A software clock (an offset from this file's own uptime counter, ms) is
+ * honest about what's actually available and happens to make the unguarded call succeed too. */
+static int64_t hwclock_offset_s;   /* wall-clock seconds at ms == 0 */
+bool Machine_set_hwclock(const struct timespec *ts)
+{
+    hwclock_offset_s = (int64_t)ts->tv_sec - (int64_t)(ms / 1000u);
+    return true;
+}
+bool Machine_get_hwclock(struct timespec *ts)
+{
+    ts->tv_sec = (time_t)(hwclock_offset_s + (int64_t)(ms / 1000u));
+    ts->tv_nsec = (long)(ms % 1000u) * 1000000L;
+    return true;
+}
 void Machine_exit(int status) { (void)status; }
 void Machine_reboot(void) { fm1_reboot(); }
 uint64_t Machine_uptime_us(void) { return (uint64_t)ms * 1000u; }
@@ -568,8 +584,12 @@ void fm1_timer5_irq(void)                /* not static: chip/fm1_isr.S's isr_tim
 }
 
 #ifndef HEAP_SIZE
-#define HEAP_SIZE (48u * 1024u)          /* of the 96 KB RAM window (app.ld); grow into the ~336 KB
-                                          * "pool" region above it once this boots */
+#define HEAP_SIZE (192u * 1024u)         /* of the 256 KB RAM window (app.ld); 48 KB ran the real
+                                          * R2P2 shell's gembox (littlefs/vfs/shell/gpio/irq/
+                                          * watchdog) clean out of heap -- Estalloc's own "Fatal
+                                          * error: Out of memory." abort, confirmed by tracing the
+                                          * exact HAL call that printed it (lost at the time: USB
+                                          * CDC enumeration hadn't gotten far enough to flush it) */
 #endif
 static uint8_t heap_pool[HEAP_SIZE] __attribute__((aligned(8)));
 
@@ -578,6 +598,20 @@ static uint8_t heap_pool[HEAP_SIZE] __attribute__((aligned(8)));
 static void app_main(void)
 {
     usb_start();
+    /* Temporary diagnostic: fm1_crash (chip/fm1_irq.h) survives in .noinit across the reset a
+     * hardware guard trip causes -- print it now, early enough for usb_poll() (started just
+     * below) to actually flush it, while investigating a "device left the bus" reset seen right
+     * after switching main.c's HEAP_SIZE/app.ld's RAM from 48 KB/96 KB to 192 KB/256 KB. */
+    if (fm1_crash.magic == FM1_CRASH_MAGIC) {
+        char buf[160];
+        int n = snprintf(buf, sizeof buf,
+            "\r\nCRASH: count=%u vec=%u pc=%#x rets=%#x emu=%#x dbg=%#x sp=%#x psr=%#x icfg=%#x uptime_ms=%u\r\n",
+            (unsigned)fm1_crash.count, (unsigned)fm1_crash.vec, (unsigned)fm1_crash.pc,
+            (unsigned)fm1_crash.rets, (unsigned)fm1_crash.emu, (unsigned)fm1_crash.dbg,
+            (unsigned)fm1_crash.sp, (unsigned)fm1_crash.psr, (unsigned)fm1_crash.icfg,
+            (unsigned)fm1_crash.uptime_ms);
+        picorb_hal_write(1, buf, n);
+    }
     fm1_timer5_start(isr_timer5, 4);
     fm1_guard_lock_top();
     fm1_irq_enable_all();
@@ -598,7 +632,13 @@ void fm1_cstart(void)
     uint32_t *s, *d;
     fm1_time_init();
     fm1_reset_reason();                  /* fm1_boot.p3_rst: Watchdog_caused_reboot() reads it */
-    fm1_wdt_arm(0x0D);
+    /* 0x0F (32 s, the longest this encoding has -- fm1_sys.h) rather than 0x0D (~8 s): the real
+     * R2P2 shell's require chain (numeric-ext, machine, watchdog) runs before main_task.rb ever
+     * reaches its own Watchdog.disable call, and loading picoruby-shell's much larger gembox
+     * measurably slows the boot's own heavy allocation work (confirmed by tracing a genuine
+     * "device left the bus" reset here with the shorter timeout) -- there's no guard against
+     * this one firing before Ruby code ever runs. */
+    fm1_wdt_arm(0x0F);
     if (guard.magic != 0x48575431u || guard.pending > 1u || guard.failed > 1u) {
         guard.magic = 0x48575431u;
         guard.failed = 0;
