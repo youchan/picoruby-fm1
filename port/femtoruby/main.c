@@ -486,7 +486,11 @@ void picorb_hal_idle_cpu(void)
 
 int picorb_hal_cdc_write(uint8_t itf, const void *buf, int nbytes, uint32_t timeout_ms)
 {
-    (void)itf; (void)timeout_ms;
+    /* Set once a wait for ring space times out; cleared as soon as the host takes anything again.
+     * Without it, a host that has stopped reading (Linux's cdc-acm only reads while the tty is
+     * open) would cost timeout_ms on every single byte from then on, not once. */
+    static bool stalled;
+    (void)itf;
     if (nbytes <= 0)
         return 0;
     const uint8_t *p = (const uint8_t *)buf;
@@ -494,13 +498,29 @@ int picorb_hal_cdc_write(uint8_t itf, const void *buf, int nbytes, uint32_t time
     while (written < nbytes) {
         /* Not gated on cdc.dtr: SET_CONTROL_LINE_STATE is a few USB frames behind the VM booting
          * and printing its first lines, so dropping until DTR loses exactly that -- the one
-         * thing worth seeing. ep3_tx() (this file's chip/usb.c) sends from this ring whenever
-         * there's something in it, DTR or not; a connected terminal was never required for the
-         * bytes to actually leave over USB, only for us to decide whether to keep them. Ring
-         * overflow (no terminal ever connects) still drops the rest, bounded at CO_N (2048 B). */
-        if (co_w - co_r >= CO_N)
-            break;
+         * thing worth seeing. Queued here, they wait in the ring until DTR comes up (usb_poll()
+         * only calls ep3_tx() while cdc.dtr is set) and then go out.
+         *
+         * A full ring waits for usb_poll() (timer5 ISR) to drain it, up to timeout_ms, instead of
+         * dropping at once: Shell#show_logo writes each logo row (~80 cells, each with its own
+         * 256-colour escape sequence, ~2 KB a row) in one go, faster than USB drains it, and used
+         * to lose most of every row past the first ~2 KB. Only while interrupts are on (nothing
+         * would drain it otherwise) and the USB device is up. */
+        if (co_w - co_r >= CO_N) {
+            if (stalled || irq_nesting > 0 || !usb.up)
+                break;
+            uint32_t t0 = fm1_ticks();
+            while (co_w - co_r >= CO_N &&
+                   (uint32_t)(fm1_ticks() - t0) < timeout_ms * 1000u * FM1_TICKS_PER_US)
+                ;
+            if (co_w - co_r >= CO_N) {
+                stalled = true;
+                break;
+            }
+        }
+        stalled = false;
         cdc_out[co_w % CO_N] = p[written++];
+        RING_PUBLISH();
         co_w++;
     }
     return written;
