@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>picoruby-fm1 emulator</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.css">
+<script src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.js"></script>
+<style>
+  :root {
+    --bg: #f4f2ee; --panel: #ffffff; --text: #1d1d1f; --muted: #6b6b70; --line: #d9d6d0;
+    --accent: #c8102e; --term: #16161a; --ok: #1f8a4c; --warn: #b26b00;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #111114; --panel: #1b1b20; --text: #ececef; --muted: #9a9aa3; --line: #2c2c33;
+      --accent: #ff4d64; --term: #0b0b0e; --ok: #4ccb84; --warn: #f0b04a; }
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { background: var(--bg); color: var(--text); font: 14px/1.4 system-ui, sans-serif;
+    display: flex; flex-direction: column; }
+  header { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; padding: 10px 16px;
+    border-bottom: 1px solid var(--line); background: var(--panel); }
+  h1 { font-size: 15px; margin: 0; letter-spacing: .02em; }
+  h1 span { color: var(--accent); }
+  .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-left: auto; }
+  button, select { font: inherit; color: var(--text); background: var(--bg);
+    border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  label.chk { display: flex; gap: 4px; align-items: center; color: var(--muted); }
+  main { flex: 1; min-height: 0; padding: 12px 16px; display: flex; flex-direction: column; gap: 12px; }
+  #deck { flex: none; display: flex; justify-content: center; }
+  #panel { display: block; max-width: 100%; max-height: 46vh; width: auto; height: auto;
+    aspect-ratio: var(--aspect, 2); touch-action: none; user-select: none; border-radius: 8px; }
+  #term { flex: 1; min-height: 160px; min-width: 0; background: var(--term); border-radius: 8px; padding: 8px;
+    border: 1px solid var(--line); }
+  @media (min-width: 1200px) {
+    main { flex-direction: row; }
+    #deck { flex: 0 1 58%; align-items: flex-start; }
+    #panel { max-height: calc(100vh - 120px); }
+  }
+  footer { display: flex; flex-wrap: wrap; gap: 4px 16px; padding: 6px 16px 10px; color: var(--muted);
+    font: 12px/1.4 ui-monospace, monospace; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--muted);
+    margin-right: 6px; vertical-align: 0; }
+  .dot.ok { background: var(--ok); } .dot.warn { background: var(--warn); } .dot.err { background: var(--accent); }
+</style>
+</head>
+<body>
+<header>
+  <h1>picoruby-<span>fm1</span> emulator</h1>
+  <div class="controls">
+    <select id="mhz" title="エミュレートするクロック">
+      <option value="60" selected>60 MHz</option>
+      <option value="120">120 MHz</option>
+      <option value="240">240 MHz</option>
+      <option value="320">320 MHz</option>
+    </select>
+    <label class="chk"><input id="jit" type="checkbox" checked>JIT</label>
+    <button id="reset" title="同じイメージで起動し直す">Reset</button>
+  </div>
+</header>
+<main id="main"><div id="deck"><canvas id="panel"></canvas></div><div id="term"></div></main>
+<footer>
+  <span><span id="dot" class="dot"></span><span id="state">loading…</span></span>
+  <span id="image"></span>
+  <span id="speed"></span>
+</footer>
+<script type="module">
+const $ = (id) => document.getElementById(id);
+const term = new Terminal({
+  fontFamily: 'ui-monospace, "Cascadia Code", Menlo, monospace', fontSize: 14, cursorBlink: true,
+  theme: { background: '#00000000' }, allowTransparency: true, convertEol: false,
+});
+const fit = new FitAddon.FitAddon();
+term.loadAddon(fit);
+term.open($('term'));
+fit.fit();
+new ResizeObserver(() => fit.fit()).observe($('term'));
+
+const worker = new Worker('./worker.js', { type: 'module' });
+const enc = new TextEncoder();
+let image = null, imageName = '';
+
+function setState(text, kind) {
+  $('state').textContent = text;
+  $('dot').className = 'dot' + (kind ? ' ' + kind : '');
+}
+
+function boot() {
+  if (!image) return;
+  term.reset();
+  setState('booting…', 'warn');
+  worker.postMessage({ type: 'boot', image: image.slice(0), mhz: +$('mhz').value, jit: $('jit').checked });
+  term.focus();
+}
+
+worker.onmessage = ({ data: m }) => {
+  if (m.type === 'output') term.write(m.data);
+  else if (m.type === 'frame') frame = m;
+  else if (m.type === 'status') {
+    if (m.booted) $('image').textContent = `${imageName} (${(m.size / 1024).toFixed(0)} KB) @ ${m.mhz} MHz${m.jit ? ' +JIT' : ''}`;
+    if (m.speed !== undefined) {
+      $('speed').textContent = `×${m.speed.toFixed(2)} realtime · ${(m.ms / 1000).toFixed(1)} s`;
+      setState(m.cdc ? 'USB CDC console connected' : 'running (USB enumerating…)', m.cdc ? 'ok' : 'warn');
+    }
+  } else if (m.type === 'halt') {
+    setState('halted', 'err');
+    term.write(`\r\n\x1b[31m[emulator halted] ${m.why.replace(/\n/g, '\r\n')}\x1b[0m\r\n`);
+  }
+};
+
+term.onData((s) => worker.postMessage({ type: 'input', data: enc.encode(s) }));
+
+async function load(buf, name) {
+  image = buf; imageName = name;
+  boot();
+}
+
+$('reset').onclick = boot;
+$('mhz').onchange = boot;
+$('jit').onchange = boot;
+
+// ---------------------------------------------------------------- the FM-1's front panel
+// Drawn by fm1-emu's own panel code (fm1-live's panel.rs, the `panel_*` exports) in a second
+// instance of the same wasm, which runs no machine: the worker's LCD and LEDs go in, the
+// panel's pixels come out; a pointer on it becomes key / encoder / pot messages to the worker.
+const { jitImports } = await import('./jit.js');
+let ui;
+ui = (await WebAssembly.instantiate(await (await fetch('./fm1_web.wasm')).arrayBuffer(), { env: jitImports(() => ui) })).instance.exports;
+ui.panel_board(0);
+const W = ui.panel_width(), H = ui.panel_height();
+const canvas = $('panel'), ctx = canvas.getContext('2d');
+canvas.width = W; canvas.height = H;
+document.documentElement.style.setProperty('--aspect', String(W / H));
+
+let frame = null;
+const down = new Uint8Array(64), encClicks = new Int32Array(8), turning = new Uint32Array(9);
+let pot = 900;                                   // MASTER on a machine just booted
+function draw() {
+  if (frame) {
+    if (frame.lcd) { new Uint16Array(ui.memory.buffer, ui.panel_lcd(), 240 * 240).set(frame.lcd); frame.lcd = null; }
+    new Float32Array(ui.memory.buffer, ui.panel_leds(), 41).set(frame.leds);
+  }
+  for (let i = 0; i < 64; i++) ui.panel_set(0, i, down[i]);
+  for (let i = 0; i < 8; i++) ui.panel_set(1, i, encClicks[i]);
+  ui.panel_set(2, 0, pot);
+  for (let i = 0; i < 9; i++) { ui.panel_set(3, i, turning[i]); if (turning[i]) turning[i]--; }
+  const p = ui.panel_draw();
+  ctx.putImageData(new ImageData(new Uint8ClampedArray(ui.memory.buffer, p, W * H * 4), W, H), 0, 0);
+  requestAnimationFrame(draw);
+}
+requestAnimationFrame(draw);
+
+function setKey(id, on) {
+  if (down[id] === (on ? 1 : 0)) return;
+  down[id] = on ? 1 : 0;
+  worker.postMessage({ type: 'key', id, down: on });
+}
+function turn(i, clicks) {
+  encClicks[i] += clicks;
+  turning[i] = 10;
+  worker.postMessage({ type: 'enc', enc: ui.panel_enc_id(i), clicks });
+}
+function setPot(v) {
+  pot = Math.max(0, Math.min(1023, Math.round(v)));
+  turning[7] = 10;
+  worker.postMessage({ type: 'pot', value: pot });
+}
+// panel_hit: 0..6 an encoder, 7 MASTER, 100 + id a key or button (matrix id), -1 nothing
+const at = (e) => {
+  const r = canvas.getBoundingClientRect();
+  return [(e.clientX - r.left) * (W / r.width), (e.clientY - r.top) * (H / r.height)];
+};
+const holds = new Uint8Array(64);
+const press = (id) => { if (holds[id]++ === 0) setKey(id, true); };
+const unpress = (id) => { if (holds[id] && --holds[id] === 0) setKey(id, false); };
+const pointers = new Map();
+canvas.addEventListener('pointerdown', (e) => {
+  const [x, y] = at(e);
+  const p = { grab: ui.panel_hit(x, y), lastY: y, acc: 0, held: -1 };
+  pointers.set(e.pointerId, p);
+  canvas.setPointerCapture(e.pointerId);
+  if (p.grab >= 100 && p.grab < 200) { p.held = p.grab - 100; press(p.held); }
+});
+canvas.addEventListener('pointermove', (e) => {
+  const p = pointers.get(e.pointerId);
+  if (!p || p.grab < 0) return;
+  const [x, y] = at(e);
+  if (p.held >= 14 && p.held < 41) {             // glissando over the note keys
+    const h = ui.panel_hit(x, y);
+    if (h >= 114 && h < 141 && h - 100 !== p.held) { unpress(p.held); p.held = h - 100; press(p.held); }
+  } else if (p.grab < 7) {
+    p.acc += p.lastY - y;
+    while (p.acc >= 12) { p.acc -= 12; turn(p.grab, 1); }
+    while (p.acc <= -12) { p.acc += 12; turn(p.grab, -1); }
+  } else if (p.grab === 7) {
+    setPot(pot + (p.lastY - y) * 4);
+  }
+  p.lastY = y;
+});
+const release = (e) => {
+  const p = pointers.get(e.pointerId);
+  if (!p) return;
+  if (p.held >= 0) unpress(p.held);
+  pointers.delete(e.pointerId);
+};
+canvas.addEventListener('pointerup', release);
+canvas.addEventListener('pointercancel', release);
+canvas.addEventListener('lostpointercapture', release);
+let wheelAcc = 0;
+canvas.addEventListener('wheel', (e) => {
+  const [x, y] = at(e);
+  const h = ui.panel_hit(x, y);
+  if (h < 0 || h > 7) return;
+  e.preventDefault();
+  if (h === 7) { setPot(pot - e.deltaY * 0.5); return; }
+  wheelAcc -= e.deltaY;
+  while (wheelAcc >= 40) { wheelAcc -= 40; turn(h, 1); }
+  while (wheelAcc <= -40) { wheelAcc += 40; turn(h, -1); }
+}, { passive: false });
+
+// picoruby-fm1's R2P2 shell, which build-web.sh puts beside the page
+const url = './r2p2-femtoruby-fm1-emu.bin';
+try {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`${r.status}`);
+  load(await r.arrayBuffer(), url.split('/').pop());
+} catch (e) {
+  setState(`${url} が読めない (${e.message}) — port/femtoruby/build.sh と scripts/build-web.sh を実行してね`, 'err');
+}
+</script>
+</body>
+</html>

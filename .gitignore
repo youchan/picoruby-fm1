@@ -20,3 +20,6 @@ port/*/main_task.c
 
 # Claude Code session state (lock files etc.), not project content
 /.claude/
+
+# the browser emulator build (scripts/build-web.sh)
+/web/dist/
