@@ -115,6 +115,67 @@ attach 時に pending input を flush する実装だとまず見えない)。�
 同じものが保たれる (`CdcPort` は実際のケーブル切断でしか PTY を作り直さない。チップリセット直後の
 再エニュメレーション中は単に `cdc_connected()` が一瞬 false になるだけ) ので、繋ぎ直しは不要。
 
+## 実機へのインストール (未検証)
+
+**まだ実機で試していない手順。** 確認できているのは、作ったパッケージ (`.fwsc`) が fm1-emu で起動すること
+(`fm1-emu --fwsc` で 8 秒動く、`fm1-live --usb --fwsc` で USB がつながる) まで。インストールそのもの
+(更新用ローダーがフラッシュに書く部分) と、書いたあとに実機で起動するかは確認していない。
+
+### 1. パッケージを作る
+
+```bash
+JIELI_TOOLCHAIN=$PWD/vendor/fm1-base/.toolchain/jieli/toolchain ./port/femtoruby/build.sh
+JIELI_TOOLCHAIN=$PWD/vendor/fm1-base/.toolchain/jieli/toolchain python3 scripts/make-fwsc.py
+```
+
+`port/femtoruby/build/r2p2-femtoruby-fm1.fwsc` ができる。`scripts/make-fwsc.py` は fm1-base の
+`tools/build.py` と同じやり方で、felucca-bsp の更新用ローダーを `FL_APP_END` 付きでビルドし、fm1-base の
+`tools/fm1pkg_make.py --app-end` でパッケージにする。
+
+ファーム (~800 KB) は通常のアプリ領域 `[0x4000, 0x93000)` (581,564 B) に入らないので、fm1-base の
+「A bigger app slot」で領域を `[0x4000, 0xE0000)` (896,956 B) に広げている。**インストールするとこの領域全体を
+書き換えるので、今のファームがそこに保存しているもの (純正ファームや Felucca のプリセット・プロジェクトなど)
+は消える。** 先にバックアップしておくこと。0x4000 より下のブートローダーと 0xE0000 より上のデバイスのデータは
+書き換えない。
+
+### 2. インストールする
+
+今 FM-1 に入っているファーム (純正、または Felucca など felucca-bsp ベースのもの) に、USB MIDI で送る。
+送った先のファームが更新用ローダーを起動し、そのローダーがパッケージを書く。
+
+```bash
+pip install mido python-rtmidi
+python3 vendor/fm1-base/tools/fm1_install.py port/femtoruby/build/r2p2-femtoruby-fm1.fwsc
+```
+
+書き込みが終わると FM-1 が再起動する。このファームは USB MIDI を持たないので、`fm1_install.py` の最後の
+「インストールしたファームの確認」は応答がなく、タイムアウト (終了コード 5) になるはず。
+
+### 3. つなぐ
+
+USB CDC (仮想シリアル) に R2P2 シェルが出る。デバイス名は環境による (Linux なら `/dev/ttyACM0` など)。
+
+```bash
+screen /dev/ttyACM0
+```
+
+### 元に戻す
+
+**このファームは USB MIDI も更新機能も持たない**ので、入れたあとは `fm1_install.py` も Felucca の Web
+インストーラーも使えない。戻すときはチップの更新モード (マスク ROM の UBOOT) から、felucca-bsp の
+`tools/fm1_rescue.py` で M-VAVE の純正ファーム (m-vave.com の PC Firmware、V15 と V16 の `.fwsc`) を書き戻す。
+書く前にフラッシュ全体をバックアップし、今のフラッシュのヘッダーに合うバージョンを選んでくれる (Linux でも動く)。
+
+```bash
+python3 -m venv ~/fm1-rescue && ~/fm1-rescue/bin/pip install pyusb libusb-package
+sudo ~/fm1-rescue/bin/python vendor/felucca-bsp/tools/fm1_rescue.py V15.fwsc V16.fwsc           # 確認とバックアップだけ
+sudo ~/fm1-rescue/bin/python vendor/felucca-bsp/tools/fm1_rescue.py V15.fwsc V16.fwsc --write   # 書き戻す
+```
+
+UBOOT には、起動に 2 回続けて失敗すると入る (`port/femtoruby/main.c` の `fm1_cstart` の起動ガード)。
+**注意:** 今の起動ガードは、起動に成功しても「起動中」の印を消していないので、普通の再起動 (ウォッチドッグや
+`Machine.reboot`) も失敗として数える。2 回続けて再起動すると UBOOT に入るはず (電源を切ると記録は消える)。
+
 ## R2P2 シェル起動までの記録: 解決済み (2026-12-09)
 
 `port/femtoruby/build.sh` は今、スモークテスト用の `boot.rb` ではなく本物の R2P2 シェル
@@ -192,4 +253,5 @@ attach 時に pending input を flush する実装だとまず見えない)。�
 - `vendor/picoruby` の mrbc (バイトコードコンパイラ) をホストの CRuby でビルド
 - fm1-base の `include/plat.h` 相当のプラットフォーム API に対する PicoRuby HAL を設計・実装
   (参考: `picoruby-esp32` が ESP32 向けにどう HAL を実装しているか)
-- 実機への書き込み方法の確認 (`tools/fm1_install.py` 経由の USB MIDI SysEx 更新)
+- 実機への書き込みを実際に試す (「実機へのインストール (未検証)」の手順)
+- 起動ガードが普通の再起動も失敗として数える問題 (`main.c` の `guard.pending` を、起動に成功したら消す)
