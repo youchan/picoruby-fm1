@@ -53,6 +53,9 @@ MRuby::CrossBuild.new("fm1-femtoruby") do |conf|
   # C functions directly, the same way it already does for picoruby-machine/picoruby-io-console.
   conf.gem core: 'picoruby-gpio'
   conf.gem core: 'picoruby-irq'
+  # This repository's own gem: require "fm1" -> module FM1 (the board's keys/LEDs/panel/jack...).
+  # Its ports/fm1/*.c (the felucca-bsp side) is compiled by port/femtoruby/build.sh, not by rake.
+  conf.gem gemdir: File.expand_path("../../mrbgems/picoruby-fm1-bsp", MRUBY_ROOT)
   # Not yet: "peripherals" / "peripheral_utils" (UART/I2C/... Ruby wrappers beyond plain GPIO) need their
   # own ports/fm1 C files, which don't exist yet; picoruby-shinonome (fonts) and picoruby-keyboard need a
   # display/USB keyboard we haven't wired up. Console-only R2P2 first.

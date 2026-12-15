@@ -1,0 +1,6 @@
+# @sidebar hardware_device
+module FM1
+  BOARD: String
+
+  def self.headphones?: () -> bool
+end

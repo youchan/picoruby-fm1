@@ -9,6 +9,7 @@ TC="${JIELI_TOOLCHAIN:?JIELI_TOOLCHAIN must point at the JieLi Linux toolchain}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 BSP="$ROOT/vendor/felucca-bsp"
+FM1_GEM="$ROOT/mrbgems/picoruby-fm1-bsp"   # its ports/fm1/*.c: the felucca-bsp side of require "fm1"
 PICORUBY="$ROOT/vendor/picoruby"
 PRB_BUILD="$PICORUBY/build/fm1-femtoruby"
 MRBC="$PRB_BUILD/bin/mrbc"
@@ -59,9 +60,20 @@ $CC $CFLAGS -c "$BSP/chip/fm1_isr.S" -o "$OUT/isr.o"
 echo "-- compiling main.c"
 $CC $CFLAGS $DEFINES $INCLUDES -c "$HERE/main.c" -o "$OUT/main.o"
 
+echo "-- compiling picoruby-fm1-bsp's ports/fm1"
+# The gem's VM bindings are already in libmruby.a (rake built them); this is the C contract they
+# call (include/fm1_bsp.h), against felucca-bsp's board headers. No VM headers needed here.
+FM1_OBJS=""
+for src in "$FM1_GEM"/ports/fm1/*.c; do
+  obj="$OUT/fm1_$(basename "$src" .c).o"
+  $CC $CFLAGS -I"$TC/pi32v2/include" -I"$BSP/chip" -I"$BSP/boards/fm1" -I"$FM1_GEM/include" \
+    -c "$src" -o "$obj"
+  FM1_OBJS="$FM1_OBJS $obj"
+done
+
 echo "-- linking"
 "$TC/pi32v2/bin/ld" --gc-sections -T "$HERE/app.ld" \
-  "$OUT/crt0.o" "$OUT/vec.o" "$OUT/isr.o" "$OUT/main.o" \
+  "$OUT/crt0.o" "$OUT/vec.o" "$OUT/isr.o" "$OUT/main.o" $FM1_OBJS \
   "$PRB_BUILD/lib/libmruby.a" \
   -L"$TC/pi32v2/lib/r3" -L"$TC/pi32v2/lib" -lg -lc -lm -lcompiler_rt \
   -o "$OUT/r2p2-femtoruby-fm1.elf"

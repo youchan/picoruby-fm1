@@ -47,4 +47,5 @@ MRuby::CrossBuild.new("fm1-picoruby") do |conf|
   conf.gembox "core"
   conf.gembox "stdlib"
   conf.gembox "shell"
+  # Not yet: picoruby-fm1-bsp (require "fm1") has no mruby VM binding until this VM has an FM-1 port.
 end
