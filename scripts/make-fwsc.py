@@ -102,14 +102,31 @@ def build_loader(tc, out, app_end):
     return out / "ota.bin"
 
 
+def firmware_id():
+    """FELUCCA_ID in port/femtoruby/main.c: the identity the firmware answers the installers' handshake with. The
+    package must carry the same one: after an install, fm1_install.py checks that the FM-1 reports it"""
+    import re
+    m = re.search(r'#define FELUCCA_ID "([^"]+)"', (ROOT / "port" / "femtoruby" / "main.c").read_text())
+    if not m:
+        raise SystemExit("no FELUCCA_ID in port/femtoruby/main.c")
+    return m[1]
+
+
 def main():
     build = ROOT / "port" / "femtoruby" / "build"
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--app", type=Path, default=build / "r2p2-femtoruby-fm1.bin")
     ap.add_argument("--out", type=Path, default=build / "r2p2-femtoruby-fm1.fwsc")
     ap.add_argument("--app-end", type=lambda s: int(s, 0), default=APP_END_MAX)
-    ap.add_argument("--product", default="FM-1_900", help="the package identity (fm1pkg_make's default)")
+    ap.add_argument("--product", default=None,
+                    help="the package identity (default: port/femtoruby/main.c's FELUCCA_ID, which it must equal)")
     a = ap.parse_args()
+    ident = firmware_id()
+    if a.product is None:
+        a.product = ident
+    elif a.product != ident:
+        print(f"warning: --product {a.product} is not the firmware's FELUCCA_ID {ident}: an install will report "
+              "the identity as wrong after the restart", file=sys.stderr)
 
     tc = Path(os.environ.get("JIELI_TOOLCHAIN") or ROOT / "vendor/fm1-base/.toolchain/jieli/toolchain")
     if not (tc / "pi32v2" / "bin" / "clang").exists():

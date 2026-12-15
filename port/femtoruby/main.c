@@ -7,9 +7,18 @@
  * picoruby-machine/ports/rp2040/machine.c does it against TinyUSB -- read that file first if this
  * one needs changing, it is the reference this was adapted from. */
 #define FELUCCA_CDC 1
+#define FELUCCA_OTA 1                   /* the update entry (chip/ota.c): fm1_install.py and the web installers can
+                                         * replace this firmware over USB-MIDI, as with any felucca-bsp firmware */
 #ifndef FELUCCA_ID
-#define FELUCCA_ID "FM-1_9900"          /* a made-up, unused-elsewhere identity for this prototype */
+#define FELUCCA_ID "FM-1_9900"          /* the identity the installers see: a made-up one, unused elsewhere. It must
+                                         * equal the package's (scripts/make-fwsc.py reads it from here): an install
+                                         * checks that the FM-1 reports it after the restart */
 #endif
+/* the flash (fm1_flash.h): the app area is the package's bigger slot, [0x4000, 0xE0000) (scripts/make-fwsc.py), and
+ * the only region this firmware writes is the update's staging area, [0xE0000, 0xE5000) (ota.c OTA_AREA): the
+ * driver refuses any other write */
+#define FL_APP_END 0x000E0000u
+#define FM1_FLASH_WRITE_REGIONS(X) X(0x000E0000u, 0x000E5000u)
 /* felucca-bsp's chip headers assume no C library (their own chip/libc.c supplies memset/memcpy/
  * memcmp). We need a real one for picoruby, so we link the toolchain's newlib (-lc -lm) instead
  * of including chip/libc.c: the two define the same symbols and would conflict. */
@@ -25,6 +34,7 @@
 #include "fm1_guard.h"
 #include "fm1_timer.h"
 #include "fm1_gpio.h"
+#include "fm1_flash.h"                   /* the update's staging writes (ota_erase/ota_prog below) */
 /* textual include, as felucca-bsp's own examples do: our hal.c below reaches
  * cdc_in, cdc_out, ci_r, ci_w, co_r, co_w and cdc.dtr directly, which only works in the same
  * translation unit. */
@@ -62,6 +72,52 @@ static void fm1_fault(const fm1_crash_t *c)   /* fm1_irq.h's fault path: no cras
 }
 
 static volatile uint32_t ms;
+
+/* ------------------------------------------------------------------------------- the update --- */
+/* chip/ota.c: the installer's M-UPGRADE session over USB-MIDI (fm1_install.py, the web installers). It answers their
+ * handshake with FELUCCA_ID, pulls the package's update loader into the staging area, and on the installer's
+ * "success" writes the update record and resets: the SPL then runs that loader, which writes the package. Nothing
+ * is committed before that; a failure erases the staging area and this firmware carries on. The hooks below are
+ * felucca-bsp's examples/hwtest's; usb_service (below) drives it from the scheduler. */
+#include "ota.c"
+static uint8_t flash_ok;                 /* the expected 1 MiB flash part: only then may the update write it */
+void FM1_audio_stop(void) __attribute__((weak));   /* picoruby-fm1-bsp (FM1::Audio), when linked */
+static uint32_t ota_now_ms(void) { return ms; }
+static void ota_idle(void) { fm1_wdt_feed(); }
+static int ota_in_area(uint32_t off, uint32_t n) { return FL_IN(off, n, OTA_AREA, OTA_AREA + OTA_AREA_LEN); }
+static int ota_erase(uint32_t off)
+{
+    uint32_t took;
+    if (!ota_in_area(off, 0x1000u) || (off & 0xFFFu))
+        return -8;
+    return fl_erase4k(off, &took);       /* ~17 ms with interrupts off (the audio is stopped: usb_service) */
+}
+static int ota_prog(uint32_t off, const void *p, uint32_t n)
+{
+    if (!ota_in_area(off, n))
+        return -8;
+    return fl_write(off, p, n);
+}
+static int ota_fread(uint32_t off, void *p, uint32_t n) { return fl_read(off, p, n); }
+static void ota_show(uint32_t step, int32_t code)   /* no screen: the steps on the console */
+{
+    static const char *const STEP[] = {"", "package", "check head", "loader", "confirm", "restart"};
+    char b[48];
+    int n;
+    if (step < 9u)
+        n = snprintf(b, sizeof b, "\r\n[update] %s\r\n", STEP[step < 6u ? step : 0]);
+    else
+        n = snprintf(b, sizeof b, "\r\n[update] %s (%ld)\r\n", code == 1 ? "dry run ok" : "failed", (long)code);
+    picorb_hal_write(1, b, n);
+}
+static void ota_commit(const uint8_t *parm)
+{
+    guard.pending = 0;                   /* an intentional reset, not a failed boot */
+    guard.failed = 0;
+    usb_detach();
+    fm1_delay_ms(30);
+    fm1_enter_update(parm);              /* the record into RAM, core reset (fm1_sys.h): the SPL runs the loader */
+}
 
 /* ---------------------------------------------------------------- stdin ring + line editing --- */
 /* Ported from picoruby-machine/ports/rp2040/machine.c (same buffer sizes, same canonical-mode
@@ -637,7 +693,7 @@ void fm1_timer5_irq(void)                /* not static: chip/fm1_isr.S's isr_tim
     if (++sub >= 5u) {                   /* 2 kHz, as felucca-bsp's own examples poll it */
         sub = 0;
         usb_poll();                      /* returns at once while USB is down; usb_retry is not called
-                                          * here but from usb_retry_service (below) */
+                                          * here but from usb_service (below) */
         while (ci_r != ci_w) {           /* host -> us: feed the VM's stdin */
             uint8_t c = cdc_in[ci_r % CI_N];
             ci_r++;
@@ -666,15 +722,50 @@ static uint8_t heap_pool[HEAP_SIZE] __attribute__((aligned(8)));
  * replayed a stale block every second without a USB host. Here it runs in thread context, from
  * the mruby/c scheduler (every scheduler entry: at least each timeslice), with interrupts on: the
  * VM pauses 25 ms a second while USB is down, the interrupts don't. usb_retry itself returns at
- * once while USB is up or until a second has passed. */
-static void usb_retry_service(void *ud)
+ * once while USB is up or until a second has passed.
+ *
+ * The rest of USB's thread-context work runs here too, as hwtest's main loop does it:
+ *   - the installers' handshake (ota_service) and their update (usb.ota_req -> ota_session: it either commits and
+ *     resets into the loader, or comes back with nothing written; the VM waits meanwhile, a few seconds);
+ *   - the SysEx soft key F0 22 24 35 7D F7 (usb.uboot_req): the chip's update mode, UBOOT, for fm1_rescue.py;
+ *   - the boot guard: 2 s after the boot this firmware runs, so the next boot is not a failed one (fm1_cstart). */
+static void usb_service(void *ud)
 {
+    static uint8_t boot_ok;
     (void)ud;
     usb_retry(ms);
+    if (usb.uboot_req) {
+        static const char msg[] = "\r\n[FM-1] entering UBOOT (the chip's update mode)\r\n";
+        picorb_hal_write(1, msg, sizeof msg - 1);
+        guard.pending = 0;
+        guard.failed = 0;
+        fm1_delay_ms(30);                /* (the message out: usb_poll runs meanwhile) */
+        fm1_enter_uboot();               /* does not return */
+    }
+    ota_service();                       /* answers a handshake; other frames in its framing are dropped */
+    if (usb.ota_req) {
+        usb.ota_req = 0;
+        if (flash_ok) {
+            if (FM1_audio_stop)
+                FM1_audio_stop();        /* (an erase holds the interrupts ~17 ms: the DMA would loop a block) */
+            ota_session();               /* commits and resets, or returns with nothing written */
+        }
+    }
+    if (!boot_ok && ms > 2000u) {
+        boot_ok = 1;
+        guard.pending = 0;
+        guard.failed = 0;
+    }
 }
 
 static void app_main(void)
 {
+    {
+        uint32_t id = fl_jedec();
+        flash_ok = id == 0x856014u || id == 0xB36014u;  /* the 1 MiB parts: Puya P25Q80 (stock), UC25HQ80 (newer units) */
+        if (flash_ok)
+            ota_boot_cleanup();          /* what an interrupted update left in the staging area */
+    }
     usb_start();
     /* Temporary diagnostic: fm1_crash (chip/fm1_irq.h) survives in .noinit across the reset a
      * hardware guard trip causes -- print it now, early enough for usb_poll() (started just
@@ -696,7 +787,7 @@ static void app_main(void)
 
     PICORB_ESTALLOC_MRUBYC_INIT(heap_pool, HEAP_SIZE);
     mrbc_init(heap_pool, HEAP_SIZE);
-    picorb_scheduler_service_add(usb_retry_service, NULL);
+    picorb_scheduler_service_add(usb_service, NULL);
     mrbc_tcb *tcb = mrbc_create_task(main_task, 0);
     if (!tcb) {
         picorb_hal_abort("mrbc_create_task failed\n");
