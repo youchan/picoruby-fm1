@@ -54,6 +54,18 @@ void FM1_audio_set_render(fm1_audio_render_fn fn, void *user);
 uint64_t FM1_audio_frames(void);           /* frames handed to the DMA since the first start */
 uint32_t FM1_audio_underruns(void);        /* blocks that were (or may have been) late */
 
+/* The MASTER pot (felucca-bsp boards/fm1/fm1_adc.h, SARADC ch 4): 0..1023, higher is louder; -1 when
+ * the converter timed out. While the audio runs, its interrupt owns the converter (one reading a
+ * block) and this is that reading; otherwise it reads the pot now (a few tens of us). */
+int32_t FM1_master(void);
+
+/* The output level, applied after the render function on every block: by default the MASTER pot
+ * (as fm1-base: the position smoothed and squared into the gain, slid across each block). A render
+ * function writes full scale and never sees it. */
+void FM1_audio_set_volume(int32_t volume); /* 0..1023 fixed (clamped); < 0: the MASTER pot again */
+int32_t FM1_audio_volume_setting(void);    /* the fixed level, or -1 when the pot sets it */
+uint32_t FM1_audio_volume(void);           /* the level now (smoothed), 0..1023 */
+
 #ifdef __cplusplus
 }
 #endif

@@ -15,8 +15,10 @@
 #define FM1_IRQ_DEFS 0
 #include "fm1_time.h"
 #include "fm1_irq.h"
+#include "fm1_guard.h"                   /* the vector table's write lock, around the audio attach */
 #include "fm1_jack.h"
 #include "fm1_audio.h"
+#include "fm1_adc.h"
 #include "fm1_bsp.h"
 
 /* port/femtoruby/main.c's picorb_hal_disable_irq/enable_irq: interrupts off/on with its nesting
@@ -46,6 +48,53 @@ static volatile uint64_t audio_frames;
 static volatile uint32_t audio_underruns;
 static uint32_t audio_last;              /* fm1_ticks() at the last block (24 MHz) */
 
+/* The output level: the MASTER pot, as fm1-base sets it (device/main_fm1.c, include/fm1b_config.h's
+ * APP_GAIN): the 10-bit reading smoothed (knob, x16: a block's step is 1/8 of the way), its position
+ * 0..4092 squared into a Q12 gain, slid frame by frame across each block from the last block's gain
+ * so a turn of the knob doesn't click. FM1_audio_set_volume fixes the position instead (-1: the pot
+ * again). The audio interrupt owns the converter while it runs: one conversion a block, started
+ * after the render and taken at the next block (fm1_input.h's key scan would own it too: when it
+ * comes, the pot's reading must come from the scan, as fm1-base does). */
+static volatile uint16_t master_raw;     /* the pot's last reading, 0..1023 */
+static volatile int32_t audio_volume = -1;
+static volatile int32_t knob;            /* the position x16, smoothed */
+static uint32_t gain_last;               /* Q12, at the last block's end */
+static bool adc_busy;
+
+static uint32_t master_gain(void)
+{
+    uint32_t pos = (uint32_t)knob / 4u;  /* 0..4092 */
+    return pos * pos >> 12;              /* 0..~4088 */
+}
+
+/* the block's frames scaled by the level, slid from gain_last to this block's */
+static void master_apply(int32_t *dst, uint32_t frames)
+{
+    int32_t v = audio_volume;
+    if (adc_busy && fm1_adc_done()) {
+        master_raw = (uint16_t)fm1_adc_take();
+        adc_busy = false;
+    }
+    if (!adc_busy) {
+        fm1_adc_start(FM1_ADC_MASTER, FM1_ADC_CON_SDK);
+        adc_busy = true;
+    }
+    int32_t target = (v >= 0 ? v : (int32_t)master_raw) * 16;
+    knob += (target - knob) / 8;
+    uint32_t g = master_gain();
+
+    int32_t step = (((int32_t)g - (int32_t)gain_last) << 8) / (int32_t)frames;   /* Q8 per frame */
+    int32_t gq = (int32_t)gain_last << 8;
+    for (uint32_t i = 0; i < frames; i++) {
+        gq += step;
+        int32_t gi = gq >> 8;            /* 0..4096 */
+        dst[0] = (dst[0] >> 5) * gi >> 7;    /* Q23 x Q12 in 32 bits: 18 x 13 bits, then back to Q23 */
+        dst[1] = (dst[1] >> 5) * gi >> 7;
+        dst += 2;
+    }
+    gain_last = g;
+}
+
 void fm1_alnk0_irq(void)                 /* not static: isr_alnk0 calls it by name */
 {
     uint8_t p = fm1_audio_pending();
@@ -74,6 +123,7 @@ void fm1_alnk0_irq(void)                 /* not static: isr_alnk0 calls it by na
         for (uint32_t i = 0; i < frames * FM1_AUDIO_CHANNELS; i++)
             dst[i] = 0;
     }
+    master_apply(dst, frames);
     if (fm1_audio_free_half() != half)
         audio_underruns++;
     audio_frames += frames;
@@ -86,11 +136,22 @@ int FM1_audio_start(uint32_t block_frames)
         return FM1_AUDIO_ERR_BUFFER;
     if (audio_block)
         return FM1_AUDIO_ERR_BUSY;
+    /* the level from the first block on: the pot read now (the interrupt takes the converter over) */
+    int32_t pot = FM1_master();
+    knob = (audio_volume >= 0 ? audio_volume : (pot >= 0 ? pot : 0)) * 16;
+    gain_last = master_gain();
+    adc_busy = false;
     picorb_hal_disable_irq();            /* fm1_audio_init_checked: global interrupts off */
     audio_block = block_frames;          /* before the ISR can run (it may right after init) */
     audio_last = fm1_ticks();
+    /* init attaches isr_alnk0 to vector 11, in the vector table port/femtoruby/main.c write-protects
+     * at boot (fm1_guard_lock_top: 0x01C7FD50..0x01C7FFFF). A write there with the lock on is a CPU
+     * exception (DBG_MSG bit 13) and a reset: open it for the attach only. fm1-emu doesn't model
+     * the write limits, so this only ever failed on a real FM-1. */
+    fm1_guard_unlock_top();
     int rc = fm1_audio_init_checked(audio_buf, sizeof audio_buf / sizeof audio_buf[0],
                                     block_frames * FM1_AUDIO_CHANNELS, FM1_AUDIO_RATE, isr_alnk0, AUDIO_PRIO);
+    fm1_guard_lock_top();
     if (rc != FM1_AUDIO_OK)
         audio_block = 0;
     else
@@ -140,3 +201,32 @@ uint64_t FM1_audio_frames(void)
 }
 
 uint32_t FM1_audio_underruns(void) { return audio_underruns; }
+
+/* ----------------------------------------------------------------------------------- MASTER --- */
+static void master_adc_init(void)
+{
+    static bool done;
+    if (!done) {
+        fm1_adc_init();                  /* PB6 (the pot) and PB1 (battery) analog inputs, no pulls */
+        done = true;
+    }
+}
+
+int32_t FM1_master(void)
+{
+    if (audio_block)                     /* the audio interrupt owns the converter: its last reading */
+        return master_raw;
+    master_adc_init();
+    int32_t v = fm1_adc_read(FM1_ADC_MASTER);
+    if (v >= 0)
+        master_raw = (uint16_t)v;
+    return v;
+}
+
+void FM1_audio_set_volume(int32_t volume)
+{
+    audio_volume = volume < 0 ? -1 : (volume > 1023 ? 1023 : volume);
+}
+
+int32_t FM1_audio_volume_setting(void) { return audio_volume; }
+uint32_t FM1_audio_volume(void) { return (uint32_t)knob / 16u; }

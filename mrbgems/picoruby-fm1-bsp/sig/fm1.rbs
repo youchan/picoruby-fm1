@@ -3,6 +3,8 @@ module FM1
   BOARD: String
 
   def self.headphones?: () -> bool
+  # the MASTER pot, 0..1023 (louder up); nil when the converter timed out
+  def self.master: () -> Integer?
 
   # Audio out: only the output and its clock. What it plays comes from a render function
   # another gem registers in C (FM1_audio_set_render); without one it plays silence.
@@ -14,5 +16,9 @@ module FM1
     def self.rate: () -> Float
     def self.frames: () -> Integer
     def self.underruns: () -> Integer
+    # the output level, 0..1023: the MASTER pot's by default
+    def self.volume: () -> Integer
+    # a fixed level, or nil for the MASTER pot again
+    def self.volume=: (Integer?) -> Integer?
   end
 end
