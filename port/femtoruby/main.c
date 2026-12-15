@@ -50,7 +50,7 @@ extern uint32_t _rt_start[], _rt_end[], _rt_load[];
 /* felucca-bsp's own two-bad-boots-in-a-row -> UBOOT guard (examples/hwtest/hwtest.c) */
 static volatile struct { uint32_t magic, pending, failed; } guard __attribute__((section(".noinit")));
 
-void fm1_alnk0_irq(void) {}              /* isr_alnk0 is linked but no audio runs */
+/* fm1_alnk0_irq (audio) is picoruby-fm1-bsp's: mrbgems/picoruby-fm1-bsp/ports/fm1/fm1_bsp.c */
 void fm1_spi1_irq(void) {}               /* isr_spi1 is linked but no SD read-ahead runs */
 
 static void fm1_fault(const fm1_crash_t *c)   /* fm1_irq.h's fault path: no crash screen yet, just say so and reset */

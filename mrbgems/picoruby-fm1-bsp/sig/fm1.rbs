@@ -3,4 +3,16 @@ module FM1
   BOARD: String
 
   def self.headphones?: () -> bool
+
+  # Audio out: only the output and its clock. What it plays comes from a render function
+  # another gem registers in C (FM1_audio_set_render); without one it plays silence.
+  module Audio
+    def self.start: (?Integer block) -> true
+    def self.stop: () -> nil
+    def self.running?: () -> bool
+    def self.block: () -> Integer
+    def self.rate: () -> Float
+    def self.frames: () -> Integer
+    def self.underruns: () -> Integer
+  end
 end
