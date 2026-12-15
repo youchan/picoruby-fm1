@@ -636,9 +636,8 @@ void fm1_timer5_irq(void)                /* not static: chip/fm1_isr.S's isr_tim
     }
     if (++sub >= 5u) {                   /* 2 kHz, as felucca-bsp's own examples poll it */
         sub = 0;
-        usb_poll();
-        if (!usb.up)
-            usb_retry(ms);
+        usb_poll();                      /* returns at once while USB is down; usb_retry is not called
+                                          * here but from usb_retry_service (below) */
         while (ci_r != ci_w) {           /* host -> us: feed the VM's stdin */
             uint8_t c = cdc_in[ci_r % CI_N];
             ci_r++;
@@ -658,6 +657,21 @@ void fm1_timer5_irq(void)                /* not static: chip/fm1_isr.S's isr_tim
 static uint8_t heap_pool[HEAP_SIZE] __attribute__((aligned(8)));
 
 #include "main_task.c"                   /* generated: tools/gen_main_task.sh (mrbc -Bmain_task) */
+
+/* USB's retry while it is down (no host yet, or unplugged): once a second, usb_start resets the
+ * controller and waits 25 ms before attaching again. felucca-bsp means it for the main loop (usb.c:
+ * "boot, or main-loop retry while usb.up == 0"; fm1-base's main_fm1.c calls it there), not an
+ * interrupt: run from the timer5 ISR, as it used to be, those 25 ms held up every lower-priority
+ * interrupt each second, and the audio (picoruby-fm1-bsp's FM1::Audio, prio 3 under timer5's 4)
+ * replayed a stale block every second without a USB host. Here it runs in thread context, from
+ * the mruby/c scheduler (every scheduler entry: at least each timeslice), with interrupts on: the
+ * VM pauses 25 ms a second while USB is down, the interrupts don't. usb_retry itself returns at
+ * once while USB is up or until a second has passed. */
+static void usb_retry_service(void *ud)
+{
+    (void)ud;
+    usb_retry(ms);
+}
 
 static void app_main(void)
 {
@@ -682,6 +696,7 @@ static void app_main(void)
 
     PICORB_ESTALLOC_MRUBYC_INIT(heap_pool, HEAP_SIZE);
     mrbc_init(heap_pool, HEAP_SIZE);
+    picorb_scheduler_service_add(usb_retry_service, NULL);
     mrbc_tcb *tcb = mrbc_create_task(main_task, 0);
     if (!tcb) {
         picorb_hal_abort("mrbc_create_task failed\n");
