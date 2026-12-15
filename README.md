@@ -283,4 +283,5 @@ UBOOT に入る方法は 2 つ。
 - fm1-base の `include/plat.h` 相当のプラットフォーム API に対する PicoRuby HAL を設計・実装
   (参考: `picoruby-esp32` が ESP32 向けにどう HAL を実装しているか)
 - 起動メッセージが化ける・繰り返される CDC 送信の問題を調べる
-- `PSG::Synth` (MML / MIDI) を mruby/c で動かす (picoruby-midibase と `Task` API)
+- `PSG::Synth` を実機で鳴らす (fm1-emu では MML が鳴る)。`PSG::MIDIController` と、鍵盤 / USB MIDI からの入力
+- ファームの大きさ: picoruby-midibase と MML で ~51 KB 増え、アプリ領域 (896,956 B) の残りは ~18 KB

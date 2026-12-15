@@ -17,12 +17,25 @@ end
 d.voice_write(0, 0, 0, 0, 0)                # 音量 0 で止める
 ```
 
-使えるのは `PSG::Driver` (`send_reg` / `voice_write` / `set_timbre` / `set_pan` / `set_lfo` / `set_legato` / `mute`
-とその `*_direct`、`play_prs`、`join`、`deinit`) と、`PSG.note_to_period` / `PSG.set_tuning`、ドラムなどの
-ボイスプログラム (`PSG.define_voice_program` ほか)。使い方は本家の README を参照。
+`PSG::Driver` (`send_reg` / `voice_write` / `set_timbre` / `set_pan` / `set_lfo` / `set_legato` / `mute`
+とその `*_direct`、`play_prs`、`join`、`deinit`)、`PSG.note_to_period` / `PSG.set_tuning`、ドラムなどの
+ボイスプログラム (`PSG.define_voice_program` ほか) に加えて、MIDI / MML で鳴らす `PSG::Synth` と
+`PSG::MIDIController` も使える。使い方は本家の README を参照。
 
-`PSG::Synth` と `PSG::MIDIController` (MIDI / MML で鳴らす層) はまだない。picoruby-midibase と mruby VM の
-`Task` API が必要なので、mruby/c への移植は別の作業。
+```ruby
+require "psg"
+require "midibase-mml"
+
+synth  = PSG::Synth.new(PSG::Driver.new).start
+router = MIDIBASE::Router.new
+router.connect(:mml, synth, priority: 0)
+seq    = MIDIBASE::MML::Sequence.new(["T150 L8 O5 c d e f g a b >c", "@0 T150 L4 O3 c e g >c"])
+MIDIBASE::MML::Player.new(seq, output: router.output(:mml)).start.join
+synth.stop.join
+```
+
+`PSG::Synth` は、このリポジトリの picoruby-midibase、picoruby-midibase-mml (MML のとき)、picoruby-task-new
+(mruby/c 用の `Task.new`) を使う。
 
 ## 本家からコピーしたもの、変えたもの
 
@@ -31,6 +44,8 @@ d.voice_write(0, 0, 0, 0, 0)                # 音量 0 で止める
 | 音源エンジン (`ports/common/psg.c`)、`include/psg.h` | 本家のものを変更なしで使う。`port/femtoruby/build.sh` が本家のディレクトリからコンパイルし、`mrbgem.rake` が本家の `include/` を参照する |
 | `mrblib/driver.rb`、`prs.rb` | 本家へのシンボリックリンク |
 | `mrblib/sound.rb` | 本家のコピーに mruby/c 向けの変更を 2 つ: モジュールのインスタンス変数 (`@voice_programs` など) を定数に (mruby/c はモジュールの `@ivar` に代入すると `NotImplementedError`)、`Array#freeze` を呼ばない (mruby/c にない) |
+| `mrblib/synth.rb`、`midi_controller.rb` | 本家へのシンボリックリンク |
+| `mrblib/synth_task.rb` | `Synth#start` (picoruby-task-new の `Task.new` で、シンセを引数で渡してタスクを作る) と `current_time_us` (本家の `defined?(Machine)` は mrbc が `__defined_const?` の呼び出しにするが、mruby/c にはそれがなく、シンセのタスクが落ちていた) を上書き |
 | `mrblib/driver_board.rb` | `PSG::Driver.new(:board)` (省略時も同じ): ボードのオーディオ出力を選ぶ。本家の `:pwm` / `:mcp4922` は RP2040 のピンを使うので、ここにはない |
 | `src/mrubyc/psg.c` | mruby/c 用バインディング。本家の `src/mruby/psg.c` を 1 メソッドずつ移したもの。パケットのリングバッファは静的配列、キーワード引数は末尾の Hash で受ける |
 | `ports/fm1/psg_port.c` | FM-1 のポート (下記) |
@@ -50,5 +65,6 @@ d.voice_write(0, 0, 0, 0, 0)                # 音量 0 で止める
 - `FM1::Audio.start` で先にブロックサイズを決めておけば、そのまま使う。まだなら 256 フレームで開始する。
   `deinit` は無音に戻すだけで、出力自体は止めない (`FM1::Audio.stop` で止まる)
 
-fm1-emu で確認したこと: 三角波で C4/E4/G4/C5 が 250 ms ずつ、`send_reg` で入れた A4 の矩形波が 440.2 Hz で、
+fm1-emu で確認したこと: MML (上の例) のメロディーとベースが正しい音程とテンポで鳴る (8 分音符が約 0.2 秒、
+`sleep_ms` の切り上げで少し遅め)。`PSG::MIDIController` はまだ試していない。三角波で C4/E4/G4/C5 が 250 ms ずつ、`send_reg` で入れた A4 の矩形波が 440.2 Hz で、
 `mute` の時刻指定どおり 200 ms 後から 300 ms 鳴る。アンダーランなし。実機ではまだ鳴らしていない。

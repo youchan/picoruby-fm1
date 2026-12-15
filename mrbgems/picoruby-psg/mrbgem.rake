@@ -6,12 +6,13 @@
 #
 #   - the sound engine (ports/common/psg.c) and include/psg.h are PicoRuby's, unchanged: the firmware
 #     build (port/femtoruby/build.sh) compiles that psg.c, and the include path below points there;
-#   - mrblib/driver.rb, prs.rb and sound.rb are symlinks to PicoRuby's;
+#   - mrblib/driver.rb, prs.rb, synth.rb and midi_controller.rb are symlinks to PicoRuby's; sound.rb
+#     is a copy with two mruby/c changes (see its head);
 #   - new here: the mruby/c binding (src/mrubyc/psg.c), the board driver's Ruby side
-#     (mrblib/driver_board.rb), and the FM-1 port (ports/fm1/psg_port.c, compiled by build.sh).
+#     (mrblib/driver_board.rb), PSG::Synth's mruby/c overrides (mrblib/synth_task.rb), and the FM-1
+#     port (ports/fm1/psg_port.c, compiled by build.sh).
 #
-# Left out: PSG::Synth and PSG::MIDIController (PicoRuby's mrblib/synth.rb, midi_controller.rb), which
-# need picoruby-midibase and the mruby VM's Task API. PSG::Driver is the whole API here.
+# PSG::Synth needs this repository's picoruby-midibase and picoruby-task-new (required at run time).
 MRuby::Gem::Specification.new('picoruby-psg') do |spec|
   spec.license = 'MIT'
   spec.author  = 'HASUMI Hitoshi, youchan'
