@@ -10,6 +10,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 BSP="$ROOT/vendor/felucca-bsp"
 FM1_GEM="$ROOT/mrbgems/picoruby-fm1-bsp"   # its ports/fm1/*.c: the felucca-bsp side of require "fm1"
+PSG_GEM="$ROOT/mrbgems/picoruby-psg"       # its ports/fm1/*.c: require "psg" played through FM1::Audio
 PICORUBY="$ROOT/vendor/picoruby"
 PRB_BUILD="$PICORUBY/build/fm1-femtoruby"
 MRBC="$PRB_BUILD/bin/mrbc"
@@ -68,6 +69,17 @@ for src in "$FM1_GEM"/ports/fm1/*.c; do
   obj="$OUT/fm1_$(basename "$src" .c).o"
   $CC $CFLAGS -I"$TC/pi32v2/include" -I"$BSP/chip" -I"$BSP/boards/fm1" -I"$FM1_GEM/include" \
     -c "$src" -o "$obj"
+  FM1_OBJS="$FM1_OBJS $obj"
+done
+
+echo "-- compiling picoruby-psg's sound engine and ports/fm1"
+# The engine is PicoRuby's (vendor/picoruby/mrbgems/picoruby-psg/ports/common/psg.c, unchanged);
+# this repository's picoruby-psg adds the mruby/c binding (in libmruby.a) and the FM-1 port, which
+# renders the engine into FM1::Audio's block (picoruby-fm1-bsp's include/fm1_bsp.h).
+PSG_UP="$PICORUBY/mrbgems/picoruby-psg"
+for src in "$PSG_UP/ports/common/psg.c" "$PSG_GEM"/ports/fm1/*.c; do
+  obj="$OUT/psg_$(basename "$(dirname "$src")")_$(basename "$src" .c).o"
+  $CC $CFLAGS -I"$TC/pi32v2/include" -I"$PSG_UP/include" -I"$FM1_GEM/include" -c "$src" -o "$obj"
   FM1_OBJS="$FM1_OBJS $obj"
 done
 
