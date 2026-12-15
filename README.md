@@ -115,18 +115,16 @@ attach 時に pending input を flush する実装だとまず見えない)。�
 同じものが保たれる (`CdcPort` は実際のケーブル切断でしか PTY を作り直さない。チップリセット直後の
 再エニュメレーション中は単に `cdc_connected()` が一瞬 false になるだけ) ので、繋ぎ直しは不要。
 
-## 実機へのインストール (未検証)
+## 実機へのインストール
 
-**まだ実機で試していない手順。** fm1-emu で確認できているのは次のところまで。
+2026-12-16 に実機 (Linux から) で確認した。
 
-- 作ったパッケージ (`.fwsc`) が起動する (`fm1-emu --fwsc` で 8 秒動く、`fm1-live --usb --fwsc` で USB がつながる)
-- インストーラーへの名乗り: `fm1_install.py` と同じ問い合わせに `FM-1_990` / `FM-1_9900` と答え、
-  `fm1_install.py` のパーサーでそう読める
-- 更新コマンド (`F0 22 24 35 7F F7`) でパッケージの読み出し要求を出し、ホストが答えなければ 3 回で
-  あきらめて一時置き場を消し、そのまま動き続ける
-- UBOOT キー (`F0 22 24 35 7D F7`) でメールボックスに `usb_update_mode` を書いてリセットする
+- X0X (`FM-1_9010301`) から `fm1_install.py --classic` でインストールでき、再起動後に `FM-1_9900` を名乗る
+- R2P2 シェル、`irb`、`require "fm1"`、`require "psg"` で PSG を鳴らす、MASTER つまみでの音量 (`FM1::Audio`) が動く
+- このファーム自身からのインストール (`FELUCCA_OTA` の更新機能) で、新しいビルドに入れ替えられる
 
-確認していないのは、ホストが答えたときの続き (更新用ローダーの書き込み) と、実機で起動するか。
+fm1-emu では、更新モードに入るところまで (`fm1-live --usb` に `fm1_install.py` で送ると、パッケージを確認して
+ローダーを一時置き場に書き、USB から抜ける) を確認できる。ローダーの書き込みと再起動はエミュレーターが再現しない。
 
 ### 1. パッケージを作る
 
@@ -152,15 +150,23 @@ JIELI_TOOLCHAIN=$PWD/vendor/fm1-base/.toolchain/jieli/toolchain python3 scripts/
 送った先のファームが更新用ローダーを起動し、そのローダーがパッケージを書く。
 
 ```bash
-pip install mido python-rtmidi
-python3 vendor/fm1-base/tools/fm1_install.py port/femtoruby/build/r2p2-femtoruby-fm1.fwsc
+python3 -m venv ~/fm1-venv && ~/fm1-venv/bin/pip install mido python-rtmidi
+~/fm1-venv/bin/python vendor/fm1-base/tools/fm1_install.py --info                 # 今のファームの名前
+~/fm1-venv/bin/python vendor/fm1-base/tools/fm1_install.py port/femtoruby/build/r2p2-femtoruby-fm1.fwsc --classic
 ```
 
-`fm1_install.py` はポート名や問い合わせで FM-1 を探す。ほかにも FM-1 らしいポート (エミュレーターの
-`(emu)` など) があるときは `--port` で名前の一部を指定する。felucca-bsp の `fm1_rescue.py` によると、
-UC25HQ80 フラッシュの個体で X0X 1.2.0 からはローダーが起動しなかった例がある (fm1-x0x#46)。
+**Linux では `--classic` を付ける。** 付けないと fast install (ローダーが 4 KiB ずつ読む) になり、2% で止まる。
+4 KiB のデータを入れた SysEx (約 4.7 KB) が、python-rtmidi の ALSA シーケンサー経由では FM-1 に届かないらしい。
+`--classic` は 512 B ずつ送り、ローダーは全体を 2 周読む (確認と書き込み)。それでもローダーの段階は 1 分ほど。
 
-書き込みが終わると FM-1 が再起動し、`FM-1_9900` を名乗れば完了。
+`fm1_install.py` はポート名や問い合わせで FM-1 を探す。ほかにも FM-1 らしいポート (エミュレーターの
+`(emu)` など) があるときは `--port` で名前の一部を指定する (X0X なら `--port X0X`、このファームなら
+`--port Felucca`)。felucca-bsp の `fm1_rescue.py` によると、UC25HQ80 フラッシュの個体で X0X 1.2.0 からは
+ローダーが起動しなかった例がある (fm1-x0x#46)。
+
+書き込みが終わると FM-1 が再起動し、`FM-1_9900` を名乗れば完了。途中で止まっても FM-1 は更新モード
+(USB 名 `Felucca Update`) のまま待つので、インストーラーを止めて `--port "Felucca Update" --classic` で
+やり直せば続きを書く。**電源は切らない。**
 
 ### 3. つなぐ
 
@@ -168,8 +174,12 @@ USB は MIDI (名前は `Felucca`) と CDC (仮想シリアル) の複合デバ�
 デバイス名は環境による (Linux なら `/dev/ttyACM0` など)。
 
 ```bash
-screen /dev/ttyACM0
+picocom /dev/ttyACM0      # 抜けるのは Ctrl+A → Ctrl+X (screen /dev/ttyACM0 でもいい)
 ```
+
+端末を開く前の起動メッセージは、送信リング (2 KB) にたまっていて、最初に Enter を押すとまとめて出てくる。
+化けたり同じ行が繰り返されたりすることがある (原因は調べ中)。プロンプト `$> ` が出ればシェルは動いている。
+起動時に前回のクラッシュの記録 (`CRASH: ... pc=...`) があればそれも出るので、落ちたときの手がかりになる。
 
 ### 別のファームに入れ替える・元に戻す
 
@@ -272,4 +282,5 @@ UBOOT に入る方法は 2 つ。
 - `vendor/picoruby` の mrbc (バイトコードコンパイラ) をホストの CRuby でビルド
 - fm1-base の `include/plat.h` 相当のプラットフォーム API に対する PicoRuby HAL を設計・実装
   (参考: `picoruby-esp32` が ESP32 向けにどう HAL を実装しているか)
-- 実機への書き込みを実際に試す (「実機へのインストール (未検証)」の手順)
+- 起動メッセージが化ける・繰り返される CDC 送信の問題を調べる
+- `PSG::Synth` (MML / MIDI) を mruby/c で動かす (picoruby-midibase と `Task` API)
