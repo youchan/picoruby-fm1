@@ -129,9 +129,14 @@ fm1-emu では、更新モードに入るところまで (`fm1-live --usb` に `
 ### 1. パッケージを作る
 
 ```bash
+(cd vendor/picoruby && MRUBY_CONFIG=build_config/fm1-femtoruby.rb rake)
 JIELI_TOOLCHAIN=$PWD/vendor/fm1-base/.toolchain/jieli/toolchain ./port/femtoruby/build.sh
 JIELI_TOOLCHAIN=$PWD/vendor/fm1-base/.toolchain/jieli/toolchain python3 scripts/make-fwsc.py
 ```
+
+1 行目の rake は `libmruby.a` を作り直す (`build_config/fm1-femtoruby.rb` を先に `vendor/picoruby/build_config/` へ
+コピーしておく)。`build.sh` はできている `libmruby.a` をリンクするだけなので、`mrbgems/*/mrblib` や `src` を
+変えたときにこれを忘れると、変更がファームに入らない。
 
 `port/femtoruby/build/r2p2-femtoruby-fm1.fwsc` ができる。`scripts/make-fwsc.py` は fm1-base の
 `tools/build.py` と同じやり方で、felucca-bsp の更新用ローダーを `FL_APP_END` 付きでビルドし、fm1-base の
@@ -283,5 +288,6 @@ UBOOT に入る方法は 2 つ。
 - fm1-base の `include/plat.h` 相当のプラットフォーム API に対する PicoRuby HAL を設計・実装
   (参考: `picoruby-esp32` が ESP32 向けにどう HAL を実装しているか)
 - 起動メッセージが化ける・繰り返される CDC 送信の問題を調べる
-- `PSG::Synth` を実機で鳴らす (fm1-emu では MML が鳴る)。`PSG::MIDIController` と、鍵盤 / USB MIDI からの入力
+- `PSG::Synth` は実機で鳴った (2026-12-19、MML の例が正しい音程で鳴り、6 回ともアンダーランなし)。
+  次は `PSG::MIDIController` と、鍵盤 / USB MIDI からの入力
 - ファームの大きさ: picoruby-midibase と MML で ~51 KB 増え、アプリ領域 (896,956 B) の残りは ~18 KB

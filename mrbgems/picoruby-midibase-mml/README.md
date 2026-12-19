@@ -7,7 +7,7 @@ mruby/c 用に一部のメソッドを上書きする 2 ファイル (ファイ�
 | ファイル | 上書きするもの |
 | --- | --- |
 | `player_task.rb` | `Player#start`: picoruby-task-new の `Task.new` で、プレイヤーを引数で渡してタスクを作る (ブロックの外のローカル変数は、そのタスクからは見えない) |
-| `clock_int32.rb` | `InternalClock#wait_ticks`: 待ち時間を Float で計算する。mruby/c の Integer は 32 bit で、本家の `delta_ticks * 60_000_000` は 36 tick (8 分音符は 240) から桁あふれし、全部の音が一度に鳴っていた |
+| `clock_int32.rb` | `InternalClock#wait_ticks`: 待ち時間を Float で計算する。mruby/c の Integer は 32 bit で、本家の `delta_ticks * 60_000_000` は 36 tick (8 分音符は 240) から桁あふれし、全部の音が一度に鳴っていた。もう 1 つ、待つ時間を `Machine.uptime_us` で測る。mruby/c の `sleep_ms(n)` は n + 1 ms 待つので、本家のように 10 ms ずつ足していくと 1 割遅れる (T150 の 8 分音符が 220 ms)。前の音の遅れは次の音から引く |
 
 ```ruby
 require "psg"
