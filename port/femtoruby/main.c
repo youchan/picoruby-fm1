@@ -540,6 +540,60 @@ void picorb_hal_idle_cpu(void)
      * this prototype): busy-spin. The 10 kHz timer5 tick still fires and still pumps USB. */
 }
 
+/* The console's output is written up to co_pend; ep3_tx() (usb_poll) sends only up to co_w, and
+ * cdc_settle() (timer5 ISR, just before usb_poll) moves co_w up to co_pend once the host has had
+ * the port open (DTR) for CDC_SETTLE_MS.
+ *
+ * Why the wait: a terminal program opens /dev/ttyACMn and only then puts the tty in raw mode
+ * (tcsetattr), and Linux's tty starts with ECHO on. Whatever reaches the tty between the two is
+ * echoed straight back to us. Sent at once on DTR, the boot log queued while the port was closed
+ * (up to the ring's 2 KB) lands in exactly that window and comes back as typed input: the shell
+ * runs every boot line as a command ("Creating: command not found" ...), echoing each one again
+ * as it is "typed" -- the garbled, repeated lines seen on a real FM-1. Reproduced on fm1-emu with
+ * a late-opened port whose first ms echo back; see README's CDC section. */
+#ifndef CDC_SETTLE_MS
+#define CDC_SETTLE_MS 100u
+#endif
+static volatile uint32_t co_pend;
+
+static void cdc_settle(void)             /* timer5 ISR only: the same context as ep3_tx() */
+{
+    static uint32_t open_at;
+    static bool was_open;
+    if (!cdc.dtr) {
+        if (was_open)
+            co_w = co_r;                 /* the port closed: what it didn't take waits for the next open
+                                          * (still in the ring, between co_r and co_pend) */
+        was_open = false;
+        return;
+    }
+    if (!was_open) {
+        was_open = true;
+        open_at = ms;
+    }
+    if ((uint32_t)(ms - open_at) >= CDC_SETTLE_MS)
+        co_w = co_pend;
+}
+
+/* Output dropped on a full ring (typically the boot log past the ring's 2 KB, written while no terminal has the
+ * port open) is marked where it was cut, once per run of drops, so the cut shows as one instead of reading as
+ * garbled output ("Failed to save: /etc/machine-id (undefi$> "). The mark has room kept for it at the ring's end. */
+static const char co_mark[] = "\r\n[... output dropped: the console was not being read]\r\n";
+#define CO_ROOM (CO_N - (sizeof co_mark - 1))
+static bool dropping;
+
+static void cdc_mark_drop(void)
+{
+    if (dropping)
+        return;
+    dropping = true;
+    for (uint32_t i = 0; i < sizeof co_mark - 1 && co_pend - co_r < CO_N; i++) {
+        cdc_out[co_pend % CO_N] = (uint8_t)co_mark[i];
+        RING_PUBLISH();
+        co_pend++;
+    }
+}
+
 int picorb_hal_cdc_write(uint8_t itf, const void *buf, int nbytes, uint32_t timeout_ms)
 {
     /* Set once a wait for ring space times out; cleared as soon as the host takes anything again.
@@ -562,22 +616,26 @@ int picorb_hal_cdc_write(uint8_t itf, const void *buf, int nbytes, uint32_t time
          * 256-colour escape sequence, ~2 KB a row) in one go, faster than USB drains it, and used
          * to lose most of every row past the first ~2 KB. Only while interrupts are on (nothing
          * would drain it otherwise) and the USB device is up. */
-        if (co_w - co_r >= CO_N) {
-            if (stalled || irq_nesting > 0 || !usb.up)
+        if (co_pend - co_r >= CO_ROOM) {
+            if (stalled || irq_nesting > 0 || !usb.up) {
+                cdc_mark_drop();
                 break;
+            }
             uint32_t t0 = fm1_ticks();
-            while (co_w - co_r >= CO_N &&
+            while (co_pend - co_r >= CO_ROOM &&
                    (uint32_t)(fm1_ticks() - t0) < timeout_ms * 1000u * FM1_TICKS_PER_US)
                 ;
-            if (co_w - co_r >= CO_N) {
+            if (co_pend - co_r >= CO_ROOM) {
                 stalled = true;
+                cdc_mark_drop();
                 break;
             }
         }
         stalled = false;
-        cdc_out[co_w % CO_N] = p[written++];
+        dropping = false;
+        cdc_out[co_pend % CO_N] = p[written++];
         RING_PUBLISH();
-        co_w++;
+        co_pend++;                       /* the timer5 ISR moves co_w up to here (cdc_settle) */
     }
     return written;
 }
@@ -604,6 +662,17 @@ int picorb_hal_write(int fd, const void *buf, int nbytes)
                                            * a caller comparing this against nbytes to detect a
                                            * short write must not see more than it asked for */
     for (int i = 0; i < nbytes; i++) {
+        /* A terminal query (DSR "\e[5n", the cursor position "\e[6n": io-console's
+         * IO.wait_terminal/get_cursor_position) written while no terminal has the port open is
+         * dropped, not queued: whoever asked has long timed out by the time a terminal opens the
+         * port and reads the queued boot log, and the terminal's late answer ("\e[0n") would
+         * land in the shell's prompt as typed input ("[0nls: command not found"). */
+        if (p[i] == 0x1b && i + 3 < nbytes && p[i + 1] == '[' && (p[i + 2] == '5' || p[i + 2] == '6')
+            && p[i + 3] == 'n' && !cdc.dtr) {
+            i += 3;
+            total += 4;
+            continue;
+        }
         if (p[i] == '\n' && prev != '\r' && picorb_hal_cdc_write(0, "\r", 1, 500) != 1)
             break;
         if (picorb_hal_cdc_write(0, &p[i], 1, 500) != 1)
@@ -692,6 +761,7 @@ void fm1_timer5_irq(void)                /* not static: chip/fm1_isr.S's isr_tim
     }
     if (++sub >= 5u) {                   /* 2 kHz, as felucca-bsp's own examples poll it */
         sub = 0;
+        cdc_settle();
         usb_poll();                      /* returns at once while USB is down; usb_retry is not called
                                           * here but from usb_service (below) */
         while (ci_r != ci_w) {           /* host -> us: feed the VM's stdin */
