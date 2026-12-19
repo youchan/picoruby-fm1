@@ -177,8 +177,9 @@ USB は MIDI (名前は `Felucca`) と CDC (仮想シリアル) の複合デバ�
 picocom /dev/ttyACM0      # 抜けるのは Ctrl+A → Ctrl+X (screen /dev/ttyACM0 でもいい)
 ```
 
-端末を開く前の起動メッセージは、送信リング (2 KB) にたまっていて、最初に Enter を押すとまとめて出てくる。
-化けたり同じ行が繰り返されたりすることがある (原因は調べ中)。プロンプト `$> ` が出ればシェルは動いている。
+端末を開く前の起動メッセージは、送信リング (2 KB) にたまっていて、端末を開くと (DTR が立ってから 100 ms 後に)
+まとめて出てくる。2 KB を超えた分は捨てられ、切れたところに `[... output dropped: the console was not being read]`
+と出る。プロンプト `$> ` が出ればシェルは動いている。
 起動時に前回のクラッシュの記録 (`CRASH: ... pc=...`) があればそれも出るので、落ちたときの手がかりになる。
 
 ### 別のファームに入れ替える・元に戻す
@@ -277,10 +278,59 @@ UBOOT に入る方法は 2 つ。
 (`fm1_crash.emu=0`)。ガードの設定か、エミュレーターの模倣のどちらかが期待どおりに
 なっていない。
 
+## CDC コンソールの起動メッセージが化ける・繰り返される (2026-12-19)
+
+実機で、起動後に端末 (`picocom` など) を開くと、起動メッセージが化けたり同じ行が繰り返されたりしていた。
+fm1-emu に「端末があとから開く」状況を足して再現し、原因は 2 つあった。
+
+1. **端末を開いた瞬間に送ったものが、tty のエコーで戻ってくる。** Linux の tty は開いた直後は ECHO が有効で、
+   端末プログラムが raw モードに切り替える (`tcsetattr`) までの間に届いたものをそのまま送り返す。DTR が立つと
+   すぐ、たまっていた起動ログ (最大 2 KB) を送っていたので、ちょうどその隙間に届き、シェルへの入力として戻って
+   いた。シェルは起動ログの 1 行ずつをコマンドとして実行し (`Creating: command not found` …)、入力のエコーと
+   プロンプトの描き直しで同じ行が何度も出ていた。
+2. **誰もいない端末への問い合わせが、あとで答えられる。** シェルは起動時に `IO.wait_terminal` で `\e[5n`
+   (DSR) を送って端末の有無を調べ、答えがなければ数秒でタイムアウトする。端末が開いていないとこの問い合わせも
+   リングにたまり、端末を開いたときに端末エミュレーターが `\e[0n` と答える。それがプロンプトに入力として入り、
+   最初のコマンドが `[0nls: command not found` になっていた。
+
+`port/femtoruby/main.c` での対策:
+
+- 送信リングへの書き込み位置 (`co_pend`) と、`ep3_tx()` が送る範囲 (`co_w`) を分けた。timer5 の割り込みの
+  `cdc_settle()` が、DTR が立ってから `CDC_SETTLE_MS` (100 ms) 経ったところで `co_w` を進める。端末プログラムが
+  raw モードにするまで送らない。DTR が落ちたら送るのを止め、残りは次に開いたときに送る
+- ポートが閉じているあいだに書かれた `\e[5n` と `\e[6n` (カーソル位置の問い合わせ) は捨てる
+- リングがいっぱいで捨てたところには、1 回だけ `[... output dropped: the console was not being read]` を入れる。
+  そのためにリングの最後に場所を空けてある。これまでは `Failed to save: /etc/machine-id (undefi$> ` のように
+  途中で切れて、化けたように見えていた
+
+**エミュレーターでの再現:** `patches/fm1-emu-cdc-late-open.patch` を `vendor/fm1-emu` に当てると、`fm1-live` の
+ヘッドレス (`--shot`) に次の環境変数が増える。fm1-emu のふつうの `--usb` は、構成が終わるとすぐ DTR を立てて
+出力を読み続けるので、このままでは再現しない。
+
+- `FM1_CDC_OPEN_MS=N`: N ms の時点で端末がポートを開く (それまで DTR を立てず、読まない)
+- `FM1_CDC_ECHO_MS=N`: 開いてから N ms のあいだ、デバイスが送ったものを送り返す (tty の ECHO)
+- `FM1_CDC_TYPE='MS:text;MS:text'`: 打ち込む文字 (`\r` で Enter、`\e` で ESC)
+- `FM1_CDC_OUT=FILE`: コンソールの出力
+
+```bash
+(cd vendor/fm1-emu && git apply ../../patches/fm1-emu-cdc-late-open.patch && cargo +nightly build --release -p fm1-live)
+FM1_NO_PLAY=1 FM1_CDC_OPEN_MS=9000 FM1_CDC_ECHO_MS=20 FM1_CDC_TYPE='10000:ls /bin\r' FM1_CDC_OUT=/tmp/cdc.txt \
+    vendor/fm1-emu/target/release/fm1-live --bin port/femtoruby/build/r2p2-femtoruby-fm1-emu.bin \
+    --entry 0x02000120 --usb --shot 12000
+```
+
+直す前のビルドでは、`/tmp/cdc.txt` が `command not found` の繰り返しになる。直したあとは、起動ログ (と捨てた
+印) のあとにプロンプトが出て、`ls /bin` がそのまま動く。端末を最初から開いておく場合 (`FM1_CDC_OPEN_MS` なし)
+の起動ログ、ロゴ、`ls`、`irb` も変わらず動くことを確かめた。ヘッドレスの `fm1-emu` でも 10 秒間リセットなし。
+**確認できていないこと:** 実機。Linux 以外 (macOS など) の tty も開いた直後は ECHO が有効なはずだが、試していない。
+
+**ついでに気づいたこと:** 端末がないとき、`Shell.new(clean: true)` の `IO.wait_terminal(timeout: 2)` が
+エミュレーター上では 4 秒かかる (`sleep_ms 1` が 1 回 ~2 ms)。起動が 2 秒ほど余計に遅い。
+
 ## 次のステップ
 
 - `vendor/picoruby` の mrbc (バイトコードコンパイラ) をホストの CRuby でビルド
 - fm1-base の `include/plat.h` 相当のプラットフォーム API に対する PicoRuby HAL を設計・実装
   (参考: `picoruby-esp32` が ESP32 向けにどう HAL を実装しているか)
-- 起動メッセージが化ける・繰り返される CDC 送信の問題を調べる
+- 端末を開く前に送ったものを捨てる処理 (下の「CDC コンソールの起動メッセージが化ける・繰り返される」) を実機で確かめる
 - `PSG::Synth` (MML / MIDI) を mruby/c で動かす (picoruby-midibase と `Task` API)

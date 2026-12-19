@@ -1,0 +1,111 @@
+diff --git a/crates/fm1-live/src/main.rs b/crates/fm1-live/src/main.rs
+index 7dc7c12..a377fd0 100644
+--- a/crates/fm1-live/src/main.rs
++++ b/crates/fm1-live/src/main.rs
+@@ -1268,6 +1268,52 @@ fn usb_audio_save(m: &Machine) {
+ /// --shot with --usb: the scripted MIDI out over USB, and what happened on the bus.
+ fn usb_headless(m: &mut Machine, sends: &mut VecDeque<(u64, Vec<u8>)>) {
+     let now = m.soc.periph.ms();
++    // FM1_CDC_OPEN_MS=N: the terminal opens the port at N ms (DTR held off until then).
++    // FM1_CDC_TYPE='MS:text;MS:text' (\r for Enter): typed into the console. FM1_CDC_OUT=FILE: its output.
++    thread_local! {
++        static CDC: std::cell::RefCell<Option<(Option<u64>, VecDeque<(u64, Vec<u8>)>, Option<std::fs::File>)>> = Default::default();
++    }
++    CDC.with(|c| {
++        let mut c = c.borrow_mut();
++        let st = c.get_or_insert_with(|| {
++            let open = std::env::var("FM1_CDC_OPEN_MS").ok().and_then(|v| v.parse().ok());
++            if open.is_some() { m.soc.usb.cdc_hold = true; }
++            let typed = std::env::var("FM1_CDC_TYPE").unwrap_or_default().split(';').filter_map(|it| {
++                let (t, txt) = it.split_once(':')?;
++                Some((t.trim().parse().ok()?, txt.replace("\\r", "\r").replace("\\e", "\x1b").into_bytes()))
++            }).collect();
++            let out = std::env::var("FM1_CDC_OUT").ok().map(|p| std::fs::File::create(p).unwrap());
++            (open, typed, out)
++        });
++        if st.0.is_some_and(|t| t <= now) {
++            println!("[{now:6} ms] cdc: terminal opens the port");
++            m.soc.usb.cdc_open();
++            st.0 = None;
++        }
++        if m.soc.usb.cdc_connected() {
++            while st.1.front().is_some_and(|(t, _)| *t <= now) {
++                let (_, b) = st.1.pop_front().unwrap();
++                println!("[{now:6} ms] cdc: typed {:?}", String::from_utf8_lossy(&b));
++                m.soc.usb.cdc_send(&b);
++            }
++        }
++        let out = m.soc.usb.cdc_take();
++        // FM1_CDC_ECHO_MS=N: for N ms after the port opens, what the device sends comes back to it
++        // (a tty's default ECHO, before the terminal program puts it in raw mode)
++        thread_local! { static OPENED: std::cell::Cell<Option<u64>> = Default::default(); }
++        if m.soc.usb.cdc_connected() && OPENED.with(|o| o.get()).is_none() { OPENED.with(|o| o.set(Some(now))); }
++        if let (Some(echo), Some(t0)) = (std::env::var("FM1_CDC_ECHO_MS").ok().and_then(|v| v.parse::<u64>().ok()), OPENED.with(|o| o.get())) {
++            if now < t0 + echo && !out.is_empty() {
++                println!("[{now:6} ms] cdc: tty echoes {} bytes back", out.len());
++                m.soc.usb.cdc_send(&out);
++            }
++        }
++        if let (Some(f), false) = (st.2.as_mut(), out.is_empty()) {
++            use std::io::Write;
++            let _ = write!(f, "\n<<{now} ms>>");
++            let _ = f.write_all(&out);
++        }
++    });
+     while sends.front().is_some_and(|(t, _)| *t <= now) {
+         let (_, msg) = sends.pop_front().unwrap();
+         println!("[{now:6} ms] usb out: {}", hex(&msg));
+diff --git a/crates/fm1-soc/src/usb.rs b/crates/fm1-soc/src/usb.rs
+index e36c7e0..2e5bcfa 100644
+--- a/crates/fm1-soc/src/usb.rs
++++ b/crates/fm1-soc/src/usb.rs
+@@ -190,6 +190,9 @@ enum CdcStep {
+     SetControlLineState,
+     /// The bulk endpoints move data; the host side's "the port is open" (DTR asserted).
+     Open,
++    /// Configured, but no program has the port open yet (`cdc_hold`): no DTR, no bulk reads,
++    /// as with Linux's cdc-acm before a terminal opens /dev/ttyACMn.
++    Closed,
+ }
+ 
+ /// A USB audio device's stream as its configuration describes it: the audio streaming
+@@ -276,6 +279,8 @@ pub struct Usb {
+     cdc_in_ep: u8,
+     cdc_out_ep: u8,
+     cdc_step: CdcStep,
++    /// Keep the port closed after configuration until `cdc_open` (a terminal opened late).
++    pub cdc_hold: bool,
+     /// Host -> device (what a connected terminal typed), device -> host (the console's output),
+     /// byte-oriented: CDC has no USB-MIDI-style event framing.
+     cdc_out_q: VecDeque<u8>,
+@@ -947,8 +952,12 @@ impl Usb {
+                 if self.cdc_in_ep != 0 || self.cdc_out_ep != 0 {
+                     self.log(|| format!("cdc: comm IF {} data OUT ep {:#04x} IN ep {:#04x}",
+                                         self.cdc_comm_if, self.cdc_out_ep, self.cdc_in_ep));
+-                    self.cdc_step = CdcStep::SetControlLineState;
+-                    self.cdc_control();
++                    if self.cdc_hold {
++                        self.cdc_step = CdcStep::Closed;
++                    } else {
++                        self.cdc_step = CdcStep::SetControlLineState;
++                        self.cdc_control();
++                    }
+                 } else {
+                     self.cdc_step = CdcStep::Off;
+                 }
+@@ -1091,6 +1100,15 @@ impl Usb {
+         self.cdc_step == CdcStep::Open
+     }
+ 
++    /// A terminal opens the port now (with `cdc_hold`): SET_CONTROL_LINE_STATE, then data.
++    pub fn cdc_open(&mut self) {
++        self.cdc_hold = false;
++        if self.cdc_step == CdcStep::Closed && self.ctl.is_none() {
++            self.cdc_step = CdcStep::SetControlLineState;
++            self.cdc_control();
++        }
++    }
++
+     /// Queue bytes to send to the device (what a connected terminal typed).
+     pub fn cdc_send(&mut self, bytes: &[u8]) {
+         self.cdc_out_q.extend(bytes);
