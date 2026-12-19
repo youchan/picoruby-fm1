@@ -4,7 +4,8 @@
  * Differences from the mruby binding:
  *   - the packet ring is a static array, not mrb_malloc'd (mruby/c has no per-VM allocator to hand
  *     it back to, and 3 KB is cheap);
- *   - keyword arguments arrive as a trailing Hash (mruby/c passes them so to C methods);
+ *   - keyword arguments arrive as one Hash after the positional ones, at v[argc + 1] (argc does not
+ *     count it), the way mruby/c passes them to C methods;
  *   - one output driver: Driver.select_board, the board's own audio out, which the port provides
  *     (psg_drv_board). PicoRuby's select_pwm / select_mcp4922 drive RP2040 pins.
  */
@@ -143,8 +144,8 @@ psg_number(mrbc_value *v, double *out)
 static void
 c_psg_set_tuning(mrbc_vm *vm, mrbc_value *v, int argc)
 {
-  mrbc_value *kw = (0 < argc && v[argc].tt == MRBC_TT_HASH) ? &v[argc] : NULL;
-  int positional = kw ? argc - 1 : argc;
+  mrbc_value *kw = v[argc + 1].tt == MRBC_TT_HASH ? &v[argc + 1] : NULL;   /* keywords: after the positionals */
+  int positional = argc;
   mrbc_sym tuning = mrbc_str_to_symid("equal");
   double a4_frequency = 440.0;
   int tonic = 0;
@@ -189,8 +190,8 @@ c_psg_set_tuning(mrbc_vm *vm, mrbc_value *v, int argc)
 static void
 c_psg_note_to_period(mrbc_vm *vm, mrbc_value *v, int argc)
 {
-  mrbc_value *kw = (0 < argc && v[argc].tt == MRBC_TT_HASH) ? &v[argc] : NULL;
-  int positional = kw ? argc - 1 : argc;
+  mrbc_value *kw = v[argc + 1].tt == MRBC_TT_HASH ? &v[argc + 1] : NULL;   /* keywords: after the positionals */
+  int positional = argc;
   double note;
 
   if (positional != 1) {
