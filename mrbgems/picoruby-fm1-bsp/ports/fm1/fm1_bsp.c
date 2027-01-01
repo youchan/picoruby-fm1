@@ -19,7 +19,9 @@
 #include "fm1_jack.h"
 #include "fm1_audio.h"
 #include "fm1_adc.h"
+#include "fm1_lcd.h"
 #include "fm1_bsp.h"
+#include "lcd_draw.h"
 
 /* port/femtoruby/main.c's picorb_hal_disable_irq/enable_irq: interrupts off/on with its nesting
  * count, so a start/stop from Ruby (where interrupts are on) leaves them the way it found them.
@@ -230,3 +232,13 @@ void FM1_audio_set_volume(int32_t volume)
 
 int32_t FM1_audio_volume_setting(void) { return audio_volume; }
 uint32_t FM1_audio_volume(void) { return (uint32_t)knob / 16u; }
+
+/* -------------------------------------------------------------------------------------- LCD --- */
+/* (the drawing: lcd_draw.h) */
+void FM1_lcd_backlight(bool on)
+{
+    lcd_start();                         /* its init turns the light on: not after this call */
+    picorb_hal_disable_irq();            /* port A is shared (fm1_lcd_hw.h) */
+    fm1_lcd_backlight(on);
+    picorb_hal_enable_irq();
+}
