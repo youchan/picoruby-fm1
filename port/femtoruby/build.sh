@@ -64,10 +64,19 @@ $CC $CFLAGS $DEFINES $INCLUDES -c "$HERE/main.c" -o "$OUT/main.o"
 echo "-- compiling picoruby-fm1-bsp's ports/fm1"
 # The gem's VM bindings are already in libmruby.a (rake built them); this is the C contract they
 # call (include/fm1_bsp.h), against felucca-bsp's board headers. No VM headers needed here.
+# FM1::LCD's fonts: PicoRuby's Shinonome BDFs (public domain), only the two ASCII sizes as C tables,
+# made with picoruby-shinonome's own converter (the gem itself would add ~0.5 MB of JIS tables).
+mkdir -p "$OUT/font"
+ruby -r "$PICORUBY/mrbgems/picoruby-shinonome/utils/font_convert.rb" -e '
+  bdf, out = ARGV
+  FontConvert.make(name: "12", w: 6, h: 12, type: :ascii, src: "#{bdf}/shnm6x12a.bdf", dst: "#{out}/ascii_12_table.h")
+  FontConvert.make(name: "16", w: 8, h: 16, type: :ascii, src: "#{bdf}/shnm8x16a.bdf", dst: "#{out}/ascii_16_table.h")
+' "$PICORUBY/mrbgems/picoruby-shinonome/lib/shinonome-0.9.11/bdf" "$OUT/font"
 FM1_OBJS=""
 for src in "$FM1_GEM"/ports/fm1/*.c; do
   obj="$OUT/fm1_$(basename "$src" .c).o"
   $CC $CFLAGS -I"$TC/pi32v2/include" -I"$BSP/chip" -I"$BSP/boards/fm1" -I"$FM1_GEM/include" \
+    -I"$OUT/font" \
     -c "$src" -o "$obj"
   FM1_OBJS="$FM1_OBJS $obj"
 done

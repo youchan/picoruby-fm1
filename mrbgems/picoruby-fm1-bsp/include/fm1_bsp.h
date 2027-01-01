@@ -66,6 +66,30 @@ void FM1_audio_set_volume(int32_t volume); /* 0..1023 fixed (clamped); < 0: the 
 int32_t FM1_audio_volume_setting(void);    /* the fixed level, or -1 when the pot sets it */
 uint32_t FM1_audio_volume(void);           /* the level now (smoothed), 0..1023 */
 
+/* -------------------------------------------------------------------------------------- LCD --- */
+/* The 240x240 RGB565 panel (felucca-bsp boards/fm1/fm1_lcd.h), drawn on directly: there is no
+ * framebuffer (it would take 115,200 bytes, over half the VM's heap). Each call sends only its own
+ * rectangle, a row at a time, and returns when the panel has it. The first one starts the panel
+ * (~0.4 s) and clears it to black. Thread context only, never from an interrupt.
+ *
+ * Rectangles may reach outside the screen: they are cut to it and to the clip rectangle.
+ * They return 0 or one of: */
+#define FM1_LCD_ERR_TIMEOUT (-1)           /* SPI; the next call starts the panel over, cleared */
+#define FM1_LCD_ERR_ARG (-2)               /* a bad text size, or an image shorter than w * h pixels */
+
+int FM1_lcd_fill(int32_t x, int32_t y, int32_t w, int32_t h, uint16_t rgb);
+/* A line of fixed-width text, its cells filled with bg, so drawing over old text needs no erasing.
+ * ASCII; every other byte shows as '?'. size: the height in pixels, a multiple of 16 or 12 (the width
+ * is half of it). */
+int FM1_lcd_text(int32_t x, int32_t y, const uint8_t *s, uint32_t len, uint16_t fg, uint16_t bg, int32_t size);
+/* w * h pixels, rows top to bottom, each RGB565 with its high byte first */
+int FM1_lcd_image(int32_t x, int32_t y, int32_t w, int32_t h, const uint8_t *px, uint32_t len);
+
+/* Narrow the clip rectangle to what it shares with x, y, w, h; returns the one before, for restore */
+uint32_t FM1_lcd_clip(int32_t x, int32_t y, int32_t w, int32_t h);
+void FM1_lcd_clip_restore(uint32_t old);
+void FM1_lcd_backlight(bool on);
+
 #ifdef __cplusplus
 }
 #endif

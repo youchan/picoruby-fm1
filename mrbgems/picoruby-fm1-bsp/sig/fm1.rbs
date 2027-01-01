@@ -21,4 +21,32 @@ module FM1
     # a fixed level, or nil for the MASTER pot again
     def self.volume=: (Integer?) -> Integer?
   end
+
+  # The 240x240 panel, without a framebuffer: each call sends its own rectangle. Colors are RGB565.
+  module LCD
+    WIDTH: Integer
+    HEIGHT: Integer
+    BLACK: Integer
+    WHITE: Integer
+    RED: Integer
+    GREEN: Integer
+    BLUE: Integer
+
+    def self.rgb: (Integer r, Integer g, Integer b) -> Integer
+    def self.clear: (?Integer color) -> nil
+    def self.fill: (Integer x, Integer y, Integer w, Integer h, Integer color) -> nil
+    # size: the height, a multiple of 12 or 16; the width is half of it
+    def self.text: (Integer x, Integer y, String str, ?Integer color, ?Integer bg, ?Integer size) -> nil
+    # RGB565, high byte first
+    def self.image: (Integer x, Integer y, Integer w, Integer h, String pixels) -> nil
+    def self.clip: (Integer x, Integer y, Integer w, Integer h) { () -> void } -> nil
+    def self.backlight=: (bool) -> bool
+
+    # a fixed-width text field that redraws only the characters that changed
+    class Label
+      def initialize: (Integer x, Integer y, Integer cols, ?color: Integer, ?bg: Integer, ?size: Integer) -> void
+      def text=: (untyped value) -> untyped
+      def draw: () -> nil
+    end
+  end
 end
